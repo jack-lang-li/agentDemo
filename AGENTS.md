@@ -24,6 +24,17 @@ IDEA 入口为 `BusinessServiceApplication`（8080，`dev`）和 `LlmServiceAppl
 - 常规数据库操作用 MyBatis-Plus，复杂 SQL 用 Mapper XML，业务值用 `#{...}` 绑定。保留租户、归属和复合 JOIN 条件。在 `business-service/src/main/resources/db/migration/mysql/` 追加 `Vn__描述.sql`，启用 Flyway 校验，禁用 clean、自动 baseline 及 Spring SQL 初始化。仅存 BCrypt 哈希，禁止二次编码。
 - 用户改主代码、POM、配置、迁移 SQL，手测 MySQL 并负责 Git 暂存、提交、推送。AI 按「定位 → 改前 → 局部改动 → 原因 → 验证」指导，审查后同步测试及回归。用 `no-db-test` 和客户端替身。
 
+## Java 代码可读性与维护性规范（高优先级）
+
+- 可读性与可维护性优先。按业务步骤平铺直叙，方便设置断点和单步调试，严禁炫技。
+- 克制使用 Stream 和 Optional。集合转换、分组或嵌套判空超过 2 层时，一律用标准 `for` 循环和 `if-else` 展开。
+- 遵循 KISS。未明确要求时，禁止主动引入策略模式、工厂模式、抽象基类或复杂泛型封装。3 个以内的分支直接写 `if-else` 或 `switch`。
+- 优先用卫语句提前 `return`，减少嵌套。单个方法超过 40 行时，按业务步骤拆为命名清晰的 `private` 方法。
+- 严格使用项目当前 JDK 17 的语法，禁止使用偏门语法糖。
+- 在类、公共方法和关键业务逻辑处写简短中文注释，说明业务意图，避免逐行翻译代码。
+- 修改已有文件时，只按本规范重构本次改动涉及的方法，禁止擅自大范围重写无关旧代码。
+- 新增复杂功能或重构前，先用中文列出涉及的类、方法和实施步骤，等用户确认后再写代码。
+
 ## 红线
 
 - AI 禁改 `src/main/**`、`pom.xml`、`application*.yml`、迁移 SQL。禁止整类替换。鉴权链、`BusinessPermissions`、`StreamMvcConfig`、模型装配和接口改动须验证调用链。
