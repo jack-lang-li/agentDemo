@@ -1,8 +1,11 @@
 package com.example.agent.business;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.extension.plugins.inner.TenantLineInnerInterceptor;
 import com.example.agent.business.order.adapter.persistence.mapper.OrderQueryMapper;
 import com.example.agent.business.logistics.adapter.persistence.mapper.LogisticsQueryMapper;
+import com.example.agent.business.tenant.config.TenantMybatisConfiguration;
+import com.example.agent.business.tenant.context.TenantScope;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.apache.ibatis.mapping.MappedStatement;
 import org.apache.ibatis.mapping.ParameterMapping;
@@ -25,28 +28,29 @@ class BusinessDataMapperConfigurationTest {
 
     @ParameterizedTest
     @CsvSource({"order,orderId", "logistics,trackingNo"})
-    void shouldBindTenantOwnerAndIdentifierAsPreparedParameters(String kind, String identifier) throws Exception {
+    void shouldBindOwnerAndIdentifierAsPreparedParametersWithoutManualTenantParam(String kind, String identifier) throws Exception {
         var statement = statement(kind);
         String untrustedId = "' OR 1=1 --";
         var sql = statement.getBoundSql(Map.of(
-                "tenantId", "tenant-input-value", "ownerUserId", "owner-input-value", identifier, untrustedId));
+                "ownerUserId", "owner-input-value", identifier, untrustedId));
 
         assertThat(sql.getParameterMappings()).extracting(ParameterMapping::getProperty)
-                .containsExactly("tenantId", "ownerUserId", identifier);
-        assertThat(sql.getSql()).doesNotContain(untrustedId, "tenant-input-value", "owner-input-value");
+                .containsExactly("ownerUserId", identifier);
+        assertThat(sql.getSql()).doesNotContain(untrustedId, "owner-input-value");
         assertThat(statement.isUseCache()).isFalse();
     }
 
     @ParameterizedTest
-    @CsvSource({"order,o", "logistics,s"})
-    void shouldRequireTenantAndOwnerPredicatesAndTenantScopedJoins(String kind, String alias) throws Exception {
+    @CsvSource({"order,o,s", "logistics,s,o"})
+    void shouldRequireOwnerPredicatesTenantScopedJoinsAndAutomaticTenantRewrite(
+            String kind, String mainAlias, String joinAlias) throws Exception {
         var bound = statement(kind).getBoundSql(Map.of(
-                "tenantId", "t", "ownerUserId", "u", "orderId", "1", "trackingNo", "track"));
+                "ownerUserId", "u", "orderId", "1", "trackingNo", "track"));
         String sql = bound.getSql().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
         String where = sql.substring(sql.indexOf(" where "));
 
-        assertThat(where).contains(alias + ".tenant_id = ?", "o.owner_user_id = ?")
-                .doesNotContain(" or ");
+        assertThat(where).contains("o.owner_user_id = ?")
+                .doesNotContain("tenant_id = ?", " or ");
         assertThat(sql).containsPattern("(?:s\\.tenant_id = o\\.tenant_id|o\\.tenant_id = s\\.tenant_id)");
         assertThat(sql).containsPattern("(?:s\\.order_id = o\\.order_id|o\\.order_id = s\\.order_id)");
         if (kind.equals("order")) {
@@ -55,6 +59,27 @@ class BusinessDataMapperConfigurationTest {
         } else {
             assertThat(sql).contains("inner join");
             assertThat(where).contains("s.tracking_no = ?");
+        }
+
+        TenantMybatisConfiguration tenantConfig = new TenantMybatisConfiguration();
+        TenantLineInnerInterceptor interceptor = new TenantLineInnerInterceptor(tenantConfig.tenantLineHandler());
+        String rewritten;
+        try (TenantScope ignored = TenantScope.open("tenant-a")) {
+            rewritten = interceptor.parserSingle(bound.getSql(), null)
+                    .replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
+        }
+        String rewrittenWhere = rewritten.substring(rewritten.indexOf(" where "));
+        String rewrittenJoin = rewritten.substring(0, rewritten.indexOf(" where "));
+        if (kind.equals("order")) {
+            // LEFT JOIN 主表条件落在 WHERE，右表条件必须落在 ON 子句，避免把无运单订单过滤掉。
+            assertThat(rewrittenWhere).contains(mainAlias + ".tenant_id = 'tenant-a'");
+            assertThat(rewrittenJoin).contains(joinAlias + ".tenant_id = 'tenant-a'");
+            assertThat(rewrittenWhere).doesNotContain(joinAlias + ".tenant_id");
+        } else {
+            // INNER JOIN 两张表都必须带上租户过滤条件。
+            assertThat(rewritten)
+                    .contains(mainAlias + ".tenant_id = 'tenant-a'")
+                    .contains(joinAlias + ".tenant_id = 'tenant-a'");
         }
     }
 

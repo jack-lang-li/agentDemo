@@ -1,6 +1,8 @@
 package com.example.agent.business.security.config;
 
 import com.example.agent.business.security.permission.BusinessPermissions;
+import com.example.agent.business.tenant.web.LoginTenantResolver;
+import com.example.agent.business.tenant.web.TenantContextFilter;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServletResponse;
@@ -20,6 +22,7 @@ import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.context.SecurityContextHolderFilter;
 import org.springframework.security.web.csrf.CsrfException;
 
 import java.io.IOException;
@@ -61,10 +64,15 @@ public class BusinessSecurityConfiguration {
     @Bean
     public SecurityFilterChain securityFilterChain(
             HttpSecurity http,
-            DaoAuthenticationProvider provider) throws Exception {
+            DaoAuthenticationProvider provider,
+            LoginTenantResolver loginTenantResolver) throws Exception {
 
         http
                 .authenticationProvider(provider)
+                .addFilterAfter(
+                        new TenantContextFilter(loginTenantResolver),
+                        SecurityContextHolderFilter.class
+                )
 
                 // Cookie + Session 场景保留 CSRF。
                 .csrf(Customizer.withDefaults())

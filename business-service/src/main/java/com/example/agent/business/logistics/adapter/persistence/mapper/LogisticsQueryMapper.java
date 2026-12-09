@@ -8,7 +8,6 @@ import org.apache.ibatis.annotations.Param;
 public interface LogisticsQueryMapper {
 
     LogisticsQueryRow findOwnedLogistics(
-            @Param("tenantId") String tenantId,
             @Param("ownerUserId") String ownerUserId,
             @Param("trackingNo") String trackingNo);
 }

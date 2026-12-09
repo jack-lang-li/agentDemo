@@ -2,6 +2,8 @@ package com.example.agent.business.logistics.application;
 
 import com.example.agent.business.logistics.adapter.persistence.mapper.LogisticsQueryMapper;
 import com.example.agent.business.security.authorization.CallerAuthorization;
+import com.example.agent.business.tenant.context.TenantContext;
+import com.example.agent.business.tenant.context.TenantScope;
 import com.example.agent.common.core.context.CallerContext;
 import com.example.agent.common.core.context.CallerType;
 import org.junit.jupiter.api.Test;
@@ -33,21 +35,29 @@ class LogisticsQueryServiceTest {
 
     @Test
     void shouldBindTrustedTenantAndOwnerWhileAllowingLogisticsOnlyPermission() {
-        when(mapper.findOwnedLogistics("tenant-a", "internal-user-a", "TRACK-A"))
-                .thenReturn(logisticsRow("TRACK-A", "南宁转运中心"));
+        when(mapper.findOwnedLogistics("internal-user-a", "TRACK-A")).thenAnswer(invocation -> {
+            assertThat(TenantContext.requireTenantId()).isEqualTo("tenant-a");
+            return logisticsRow("TRACK-A", "南宁转运中心");
+        });
 
-        assertThat(service.query(authorization, "TRACK-A")).containsExactlyInAnyOrderEntriesOf(Map.of(
+        Map<String, Object> result;
+        try (TenantScope ignored = TenantScope.open("tenant-a")) {
+            result = service.query(authorization, "TRACK-A");
+        }
+        assertThat(result).containsExactlyInAnyOrderEntriesOf(Map.of(
                 "found", true, "trackingNo", "TRACK-A", "currentLocation", "南宁转运中心",
                 "latestEvent", "包裹已到达转运中心"));
-        verify(mapper).findOwnedLogistics("tenant-a", "internal-user-a", "TRACK-A");
+        verify(mapper).findOwnedLogistics("internal-user-a", "TRACK-A");
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"missing", "known-foreign-waybill"})
     void shouldReturnTheSamePublicShapeForMissingAndInaccessibleWaybills(String trackingNo) {
-        assertThat(service.query(authorization, trackingNo))
-                .containsExactlyInAnyOrderEntriesOf(Map.of("found", false, "trackingNo", trackingNo));
-        verify(mapper).findOwnedLogistics("tenant-a", "internal-user-a", trackingNo);
+        try (TenantScope ignored = TenantScope.open("tenant-a")) {
+            assertThat(service.query(authorization, trackingNo))
+                    .containsExactlyInAnyOrderEntriesOf(Map.of("found", false, "trackingNo", trackingNo));
+        }
+        verify(mapper).findOwnedLogistics("internal-user-a", trackingNo);
     }
 
     @ParameterizedTest
@@ -75,28 +85,45 @@ class LogisticsQueryServiceTest {
         verifyNoInteractions(mapper);
     }
 
+    @Test
+    void shouldRejectMissingOrMismatchedTenantScopeBeforeReadingData() {
+        assertThatThrownBy(() -> service.query(authorization, "TRACK-A"))
+                .isInstanceOf(IllegalStateException.class);
+        try (TenantScope ignored = TenantScope.open("tenant-b")) {
+            assertThatThrownBy(() -> service.query(authorization, "TRACK-A"))
+                    .isInstanceOf(IllegalStateException.class);
+        }
+        verifyNoInteractions(mapper);
+    }
+
     @ParameterizedTest
     @NullAndEmptySource
     @ValueSource(strings = " ")
     void shouldRejectBlankIdentifiersBeforeReadingData(String trackingNo) {
-        assertThatThrownBy(() -> service.query(authorization, trackingNo))
-                .isInstanceOf(IllegalArgumentException.class);
+        try (TenantScope ignored = TenantScope.open("tenant-a")) {
+            assertThatThrownBy(() -> service.query(authorization, trackingNo))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
         verifyNoInteractions(mapper);
     }
 
     @Test
     void shouldPropagateStorageFailureInsteadOfPretendingTheWaybillIsMissing() {
         var failure = new DataAccessResourceFailureException("private-storage-error");
-        when(mapper.findOwnedLogistics("tenant-a", "internal-user-a", "TRACK-A")).thenThrow(failure);
-        assertThatThrownBy(() -> service.query(authorization, "TRACK-A")).isSameAs(failure);
+        when(mapper.findOwnedLogistics("internal-user-a", "TRACK-A")).thenThrow(failure);
+        try (TenantScope ignored = TenantScope.open("tenant-a")) {
+            assertThatThrownBy(() -> service.query(authorization, "TRACK-A")).isSameAs(failure);
+        }
     }
 
     @Test
     void shouldReadCurrentOrderOwnershipAgainForEachWaybillQuery() {
-        when(mapper.findOwnedLogistics("tenant-a", "internal-user-a", "TRACK-A"))
+        when(mapper.findOwnedLogistics("internal-user-a", "TRACK-A"))
                 .thenReturn(logisticsRow("TRACK-A", "南宁转运中心"), null);
-        assertThat(service.query(authorization, "TRACK-A")).containsEntry("found", true);
-        assertThat(service.query(authorization, "TRACK-A")).containsEntry("found", false);
-        verify(mapper, times(2)).findOwnedLogistics("tenant-a", "internal-user-a", "TRACK-A");
+        try (TenantScope ignored = TenantScope.open("tenant-a")) {
+            assertThat(service.query(authorization, "TRACK-A")).containsEntry("found", true);
+            assertThat(service.query(authorization, "TRACK-A")).containsEntry("found", false);
+        }
+        verify(mapper, times(2)).findOwnedLogistics("internal-user-a", "TRACK-A");
     }
 }

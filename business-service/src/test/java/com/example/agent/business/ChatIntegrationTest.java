@@ -57,6 +57,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "agent.model.base-url=http://model.invalid",
         "dify.api-key=test-dify-key",
         "dify.base-url=http://dify.invalid/v1",
+        "app.security.tenant-id=demo-tenant-1",
         "app.security.dev.alice-password=Alice-test-123",
         "app.security.dev.bob-password=Bob-test-123"
 })

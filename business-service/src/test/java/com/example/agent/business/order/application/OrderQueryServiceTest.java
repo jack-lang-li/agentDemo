@@ -3,6 +3,8 @@ package com.example.agent.business.order.application;
 import com.example.agent.business.order.adapter.persistence.mapper.OrderQueryMapper;
 import com.example.agent.business.order.adapter.persistence.model.OrderQueryRow;
 import com.example.agent.business.security.authorization.CallerAuthorization;
+import com.example.agent.business.tenant.context.TenantContext;
+import com.example.agent.business.tenant.context.TenantScope;
 import com.example.agent.common.core.context.CallerContext;
 import com.example.agent.common.core.context.CallerType;
 import org.junit.jupiter.api.Test;
@@ -34,23 +36,30 @@ class OrderQueryServiceTest {
 
     @Test
     void shouldQueryWithTrustedTenantAndInternalUserIdAndReturnOnlyBusinessFields() {
-        when(mapper.findOwnedOrder("tenant-a", "internal-user-a", "10001"))
-                .thenReturn(orderRow("10001", "TRACK-A"));
+        when(mapper.findOwnedOrder("internal-user-a", "10001")).thenAnswer(invocation -> {
+            assertThat(TenantContext.requireTenantId()).isEqualTo("tenant-a");
+            return orderRow("10001", "TRACK-A");
+        });
 
-        Map<String, Object> result = service.query(authorization, "10001");
+        Map<String, Object> result;
+        try (TenantScope ignored = TenantScope.open("tenant-a")) {
+            result = service.query(authorization, "10001");
+        }
 
         assertThat(result).containsExactlyInAnyOrderEntriesOf(Map.of(
                 "found", true, "orderId", "10001", "shippingStatus", "SHIPPED",
                 "carrier", "顺丰", "trackingNo", "TRACK-A"));
-        verify(mapper).findOwnedOrder("tenant-a", "internal-user-a", "10001");
+        verify(mapper).findOwnedOrder("internal-user-a", "10001");
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"missing", "known-foreign-order"})
     void shouldReturnTheSamePublicShapeForMissingAndInaccessibleOrders(String orderId) {
-        assertThat(service.query(authorization, orderId))
-                .containsExactlyInAnyOrderEntriesOf(Map.of("found", false, "orderId", orderId));
-        verify(mapper).findOwnedOrder("tenant-a", "internal-user-a", orderId);
+        try (TenantScope ignored = TenantScope.open("tenant-a")) {
+            assertThat(service.query(authorization, orderId))
+                    .containsExactlyInAnyOrderEntriesOf(Map.of("found", false, "orderId", orderId));
+        }
+        verify(mapper).findOwnedOrder("internal-user-a", orderId);
     }
 
     @ParameterizedTest
@@ -79,12 +88,25 @@ class OrderQueryServiceTest {
         verifyNoInteractions(mapper);
     }
 
+    @Test
+    void shouldRejectMissingOrMismatchedTenantScopeBeforeReadingData() {
+        assertThatThrownBy(() -> service.query(authorization, "10001"))
+                .isInstanceOf(IllegalStateException.class);
+        try (TenantScope ignored = TenantScope.open("tenant-b")) {
+            assertThatThrownBy(() -> service.query(authorization, "10001"))
+                    .isInstanceOf(IllegalStateException.class);
+        }
+        verifyNoInteractions(mapper);
+    }
+
     @ParameterizedTest
     @NullAndEmptySource
     @ValueSource(strings = " ")
     void shouldRejectBlankIdentifiersBeforeReadingData(String orderId) {
-        assertThatThrownBy(() -> service.query(authorization, orderId))
-                .isInstanceOf(IllegalArgumentException.class);
+        try (TenantScope ignored = TenantScope.open("tenant-a")) {
+            assertThatThrownBy(() -> service.query(authorization, orderId))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
         verifyNoInteractions(mapper);
     }
 
@@ -93,44 +115,53 @@ class OrderQueryServiceTest {
         OrderQueryRow row = new OrderQueryRow();
         row.setOrderId("10003");
         row.setShippingStatus("NOT_SHIPPED");
-        when(mapper.findOwnedOrder("tenant-a", "internal-user-a", "10003")).thenReturn(row);
+        when(mapper.findOwnedOrder("internal-user-a", "10003")).thenReturn(row);
 
-        assertThat(service.query(authorization, "10003"))
-                .containsEntry("found", true).containsEntry("shippingStatus", "NOT_SHIPPED")
-                .containsEntry("carrier", null).containsEntry("trackingNo", null);
+        try (TenantScope ignored = TenantScope.open("tenant-a")) {
+            assertThat(service.query(authorization, "10003"))
+                    .containsEntry("found", true).containsEntry("shippingStatus", "NOT_SHIPPED")
+                    .containsEntry("carrier", null).containsEntry("trackingNo", null);
+        }
     }
 
     @Test
     void shouldPropagateStorageFailureInsteadOfPretendingTheOrderIsMissing() {
         var failure = new DataAccessResourceFailureException("private-storage-error");
-        when(mapper.findOwnedOrder("tenant-a", "internal-user-a", "10001")).thenThrow(failure);
+        when(mapper.findOwnedOrder("internal-user-a", "10001")).thenThrow(failure);
 
-        assertThatThrownBy(() -> service.query(authorization, "10001")).isSameAs(failure);
+        try (TenantScope ignored = TenantScope.open("tenant-a")) {
+            assertThatThrownBy(() -> service.query(authorization, "10001")).isSameAs(failure);
+        }
     }
 
     @Test
     void shouldReadCurrentOwnershipAgainWithoutReplacingTheAuthorizationSnapshot() {
-        when(mapper.findOwnedOrder("tenant-a", "internal-user-a", "10001"))
+        when(mapper.findOwnedOrder("internal-user-a", "10001"))
                 .thenReturn(orderRow("10001", "TRACK-A"), null);
 
-        assertThat(service.query(authorization, "10001")).containsEntry("found", true);
-        assertThat(service.query(authorization, "10001")).containsEntry("found", false);
+        try (TenantScope ignored = TenantScope.open("tenant-a")) {
+            assertThat(service.query(authorization, "10001")).containsEntry("found", true);
+            assertThat(service.query(authorization, "10001")).containsEntry("found", false);
+        }
 
-        verify(mapper, times(2)).findOwnedOrder("tenant-a", "internal-user-a", "10001");
+        verify(mapper, times(2)).findOwnedOrder("internal-user-a", "10001");
     }
 
     @Test
     void shouldKeepTheSameUserIdInDifferentTenantsAsSeparateLookupScopes() {
         CallerAuthorization anotherTenant = new CallerAuthorization(
                 new CallerContext("tenant-b", CallerType.USER, "internal-user-a"), Set.of("order:query"));
-        when(mapper.findOwnedOrder("tenant-a", "internal-user-a", "10001"))
-                .thenReturn(orderRow("10001", "TRACK-A"));
-        when(mapper.findOwnedOrder("tenant-b", "internal-user-a", "10001"))
-                .thenReturn(orderRow("10001", "TRACK-B"));
+        when(mapper.findOwnedOrder("internal-user-a", "10001")).thenAnswer(invocation ->
+                "tenant-a".equals(TenantContext.requireTenantId())
+                        ? orderRow("10001", "TRACK-A")
+                        : orderRow("10001", "TRACK-B"));
 
-        assertThat(service.query(authorization, "10001")).containsEntry("trackingNo", "TRACK-A");
-        assertThat(service.query(anotherTenant, "10001")).containsEntry("trackingNo", "TRACK-B");
-        verify(mapper).findOwnedOrder("tenant-a", "internal-user-a", "10001");
-        verify(mapper).findOwnedOrder("tenant-b", "internal-user-a", "10001");
+        try (TenantScope ignored = TenantScope.open("tenant-a")) {
+            assertThat(service.query(authorization, "10001")).containsEntry("trackingNo", "TRACK-A");
+        }
+        try (TenantScope ignored = TenantScope.open("tenant-b")) {
+            assertThat(service.query(anotherTenant, "10001")).containsEntry("trackingNo", "TRACK-B");
+        }
+        verify(mapper, times(2)).findOwnedOrder("internal-user-a", "10001");
     }
 }

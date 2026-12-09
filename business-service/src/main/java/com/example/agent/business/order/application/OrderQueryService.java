@@ -4,6 +4,7 @@ import com.example.agent.business.order.adapter.persistence.mapper.OrderQueryMap
 import com.example.agent.business.order.adapter.persistence.model.OrderQueryRow;
 import com.example.agent.business.security.authorization.CallerAuthorization;
 import com.example.agent.business.security.permission.BusinessPermissions;
+import com.example.agent.business.tenant.context.TenantContext;
 import com.example.agent.common.core.context.CallerContext;
 import com.example.agent.common.core.context.CallerType;
 import org.springframework.security.access.AccessDeniedException;
@@ -45,6 +46,8 @@ public class OrderQueryService {
         authorization.requirePermission(
                 BusinessPermissions.ORDER_QUERY
         );
+        // 显式授权快照必须与数据库执行作用域属于同一租户。
+        TenantContext.requireTenant(caller.tenantId());
 
         if (orderId == null || orderId.isBlank()) {
             throw new IllegalArgumentException(
@@ -53,7 +56,6 @@ public class OrderQueryService {
         }
 
         OrderQueryRow row = mapper.findOwnedOrder(
-                caller.tenantId(),
                 caller.callerId(),
                 orderId
         );

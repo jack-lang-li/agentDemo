@@ -25,8 +25,7 @@
         LEFT JOIN biz_order_shipment s
         ON s.tenant_id = o.tenant_id
         AND s.order_id = o.order_id
-        WHERE o.tenant_id = #{tenantId}
-        AND o.owner_user_id = #{ownerUserId}
+        WHERE o.owner_user_id = #{ownerUserId}
         AND o.order_id = #{orderId}
     </select>
 

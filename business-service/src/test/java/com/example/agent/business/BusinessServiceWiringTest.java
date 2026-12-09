@@ -2,9 +2,14 @@ package com.example.agent.business;
 
 import com.example.agent.agent.AgentRunner;
 import com.example.agent.agent.DefaultAgentRunner;
+import com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor;
+import com.baomidou.mybatisplus.extension.plugins.handler.TenantLineHandler;
 import com.example.agent.business.integration.dify.DifyWorkflowClient;
 import com.example.agent.business.order.adapter.persistence.mapper.OrderQueryMapper;
 import com.example.agent.business.logistics.adapter.persistence.mapper.LogisticsQueryMapper;
+import com.example.agent.business.tenant.async.TenantTaskDecorator;
+import com.example.agent.business.tenant.web.LoginTenantResolver;
+import com.example.agent.business.tenant.web.TenantContextFilter;
 import com.example.agent.llm.api.ModelClient;
 import com.example.agent.llm.provider.responses.ResponsesModelClient;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -38,6 +43,7 @@ import static org.assertj.core.api.Assertions.assertThat;
         "dify.api-key=test-dify-key",
         "dify.base-url=http://dify.invalid/v1",
         "logging.file.name=target/test-logs/business-service.log",
+        "app.security.tenant-id=demo-tenant-1",
         "app.security.dev.alice-password=Alice-test-123",
         "app.security.dev.bob-password=Bob-test-123",
         "server.servlet.session.cookie.secure=false"
@@ -70,6 +76,11 @@ class BusinessServiceWiringTest {
         assertThat(context.getBeansOfType(AgentRunner.class)).hasSize(1);
         assertThat(context.getBean(AgentRunner.class)).isInstanceOf(DefaultAgentRunner.class);
         assertThat(context.getBeansOfType(DifyWorkflowClient.class)).hasSize(1);
+        assertThat(context.getBeansOfType(LoginTenantResolver.class)).hasSize(1);
+        assertThat(context.getBeansOfType(TenantTaskDecorator.class)).hasSize(1);
+        assertThat(context.getBeansOfType(TenantLineHandler.class)).hasSize(1);
+        assertThat(context.getBeansOfType(MybatisPlusInterceptor.class)).hasSize(1);
+        assertThat(context.getBeansOfType(TenantContextFilter.class)).isEmpty();
     }
 
     @Test

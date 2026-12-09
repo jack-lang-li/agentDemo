@@ -4,6 +4,7 @@ import com.example.agent.business.logistics.adapter.persistence.mapper.Logistics
 import com.example.agent.business.logistics.adapter.persistence.model.LogisticsQueryRow;
 import com.example.agent.business.security.authorization.CallerAuthorization;
 import com.example.agent.business.security.permission.BusinessPermissions;
+import com.example.agent.business.tenant.context.TenantContext;
 import com.example.agent.common.core.context.CallerContext;
 import com.example.agent.common.core.context.CallerType;
 import org.springframework.security.access.AccessDeniedException;
@@ -43,7 +44,7 @@ public class LogisticsQueryService {
         authorization.requirePermission(
                 BusinessPermissions.LOGISTICS_QUERY
         );
-
+        TenantContext.requireTenant(caller.tenantId());
         if (trackingNo == null || trackingNo.isBlank()) {
             throw new IllegalArgumentException(
                     "trackingNo 不能为空"
@@ -51,7 +52,6 @@ public class LogisticsQueryService {
         }
 
         LogisticsQueryRow row = mapper.findOwnedLogistics(
-                caller.tenantId(),
                 caller.callerId(),
                 trackingNo
         );

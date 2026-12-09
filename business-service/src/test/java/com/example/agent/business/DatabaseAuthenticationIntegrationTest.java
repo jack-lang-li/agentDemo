@@ -12,6 +12,8 @@ import com.example.agent.business.logistics.tool.LogisticsTool;
 import com.example.agent.business.order.adapter.persistence.mapper.OrderQueryMapper;
 import com.example.agent.business.logistics.adapter.persistence.mapper.LogisticsQueryMapper;
 import com.example.agent.business.order.tool.OrderTool;
+import com.example.agent.business.tenant.async.TenantTaskDecorator;
+import com.example.agent.business.tenant.context.TenantContext;
 import com.example.agent.llm.api.ModelClient;
 import com.example.agent.llm.api.model.ModelInput;
 import com.example.agent.llm.api.model.ModelResult;
@@ -76,6 +78,8 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -119,6 +123,7 @@ class DatabaseAuthenticationIntegrationTest {
     @Autowired private ApplicationContext context;
     @Autowired private PlatformTransactionManager transactionManager;
     @Autowired private ThreadPoolTaskExecutor chatStreamExecutor;
+    @Autowired private TenantTaskDecorator tenantTaskDecorator;
 
     @MockitoBean private LocalAccountMapper accountMapper;
     @MockitoBean private ModelClient modelClient;
@@ -138,11 +143,12 @@ class DatabaseAuthenticationIntegrationTest {
     @BeforeEach
     void setUpStorage() {
         // MockHttpServletResponse 的响应头容器不支持并发写入。
-        // 仅控制测试调度：初始安全过滤器退出后再执行流式任务，仍使用真实线程池。
+        // 组合生产 TenantTaskDecorator 与测试派发闩锁：初始安全过滤器退出后再执行流式任务，仍使用真实线程池和租户传递。
         chatStreamExecutor.setTaskDecorator(task -> {
+            Runnable tenantBound = tenantTaskDecorator.decorate(task);
             CountDownLatch gate = initialDispatch.get();
             if (gate == null) {
-                return task;
+                return tenantBound;
             }
             return () -> {
                 try {
@@ -153,7 +159,7 @@ class DatabaseAuthenticationIntegrationTest {
                     Thread.currentThread().interrupt();
                     throw new IllegalStateException("等待初始派发时被中断", exception);
                 }
-                task.run();
+                tenantBound.run();
             };
         });
         String storedHash = passwordEncoder.encode(PASSWORD);
@@ -162,6 +168,7 @@ class DatabaseAuthenticationIntegrationTest {
         alicePermissions = List.of("chat:agent:invoke", "chat:workflow:invoke");
         bobPermissions = List.of("chat:workflow:invoke");
         when(accountMapper.findLoginAccount(anyString(), anyString())).thenAnswer(invocation -> {
+            assertThat(TenantContext.requireTenantId()).isEqualTo(TENANT);
             if (!TENANT.equals(invocation.getArgument(0))) {
                 return null;
             }
@@ -176,6 +183,7 @@ class DatabaseAuthenticationIntegrationTest {
             };
         });
         when(accountMapper.findPermissionCodes(anyString(), anyString())).thenAnswer(invocation -> {
+            assertThat(TenantContext.requireTenantId()).isEqualTo(TENANT);
             String userId = invocation.getArgument(1);
             if (!TENANT.equals(invocation.getArgument(0))) {
                 return List.of();
@@ -186,21 +194,30 @@ class DatabaseAuthenticationIntegrationTest {
                 default -> List.of();
             };
         });
-        when(orderMapper.findOwnedOrder(TENANT, ALICE_ID, "10001"))
-                .thenReturn(orderRow("10001", "SF_TEST_10001"));
-        when(orderMapper.findOwnedOrder(TENANT, "db-user-bob", "10002"))
-                .thenReturn(orderRow("10002", "SF_TEST_10002"));
-        when(logisticsMapper.findOwnedLogistics(TENANT, ALICE_ID, "SF_TEST_10001"))
-                .thenReturn(logisticsRow("SF_TEST_10001", "南宁转运中心"));
-        when(logisticsMapper.findOwnedLogistics(TENANT, "db-user-bob", "SF_TEST_10002"))
-                .thenReturn(logisticsRow("SF_TEST_10002", "广州转运中心"));
+        when(orderMapper.findOwnedOrder(ALICE_ID, "10001")).thenAnswer(invocation -> {
+            assertThat(TenantContext.requireTenantId()).isEqualTo(TENANT);
+            return orderRow("10001", "SF_TEST_10001");
+        });
+        when(orderMapper.findOwnedOrder("db-user-bob", "10002")).thenAnswer(invocation -> {
+            assertThat(TenantContext.requireTenantId()).isEqualTo(TENANT);
+            return orderRow("10002", "SF_TEST_10002");
+        });
+        when(logisticsMapper.findOwnedLogistics(ALICE_ID, "SF_TEST_10001")).thenAnswer(invocation -> {
+            assertThat(TenantContext.requireTenantId()).isEqualTo(TENANT);
+            return logisticsRow("SF_TEST_10001", "南宁转运中心");
+        });
+        when(logisticsMapper.findOwnedLogistics("db-user-bob", "SF_TEST_10002")).thenAnswer(invocation -> {
+            assertThat(TenantContext.requireTenantId()).isEqualTo(TENANT);
+            return logisticsRow("SF_TEST_10002", "广州转运中心");
+        });
         clearInvocations(transactionManager, orderMapper, logisticsMapper);
     }
 
     @AfterEach
     void restoreStreamScheduling() {
-        chatStreamExecutor.setTaskDecorator(null);
+        chatStreamExecutor.setTaskDecorator(tenantTaskDecorator);
         initialDispatch.remove();
+        assertThat(TenantContext.currentTenantIdOrNull()).isNull();
     }
 
     @Test
@@ -317,9 +334,9 @@ class DatabaseAuthenticationIntegrationTest {
     void shouldReturnServiceUnavailableAndRollbackOnStorageFailure(String failedRead) throws Exception {
         var failure = new DataAccessResourceFailureException("private-storage-error");
         if (failedRead.equals("account")) {
-            when(accountMapper.findLoginAccount(TENANT, "alice")).thenThrow(failure);
+            doThrow(failure).when(accountMapper).findLoginAccount(TENANT, "alice");
         } else {
-            when(accountMapper.findPermissionCodes(TENANT, ALICE_ID)).thenThrow(failure);
+            doThrow(failure).when(accountMapper).findPermissionCodes(TENANT, ALICE_ID);
         }
         expectServiceUnavailable(obtainCsrf(null));
         verify(transactionManager).rollback(any(TransactionStatus.class));
@@ -334,7 +351,7 @@ class DatabaseAuthenticationIntegrationTest {
     void shouldFailAuthenticationIfStorageReturnsAnotherTenant() throws Exception {
         LocalAccountRow row = account("alice", ALICE_ID, aliceHash, 1, 1);
         row.setTenantId("another-tenant");
-        when(accountMapper.findLoginAccount(TENANT, "alice")).thenReturn(row);
+        doReturn(row).when(accountMapper).findLoginAccount(TENANT, "alice");
 
         expectServiceUnavailable(obtainCsrf(null));
         verify(accountMapper, never()).findPermissionCodes(anyString(), anyString());
@@ -497,10 +514,10 @@ class DatabaseAuthenticationIntegrationTest {
 
         verify(modelClient, times(2)).generateStream(any(ModelInput.class), any());
         if (permission.equals("order:query")) {
-            verify(orderMapper).findOwnedOrder(TENANT, ALICE_ID, "10001");
+            verify(orderMapper).findOwnedOrder(ALICE_ID, "10001");
             verifyNoInteractions(logisticsMapper);
         } else {
-            verify(logisticsMapper).findOwnedLogistics(TENANT, ALICE_ID, "SF_TEST_10001");
+            verify(logisticsMapper).findOwnedLogistics(ALICE_ID, "SF_TEST_10001");
             verifyNoInteractions(orderMapper);
         }
         verifyNoInteractions(difyWorkflowClient);
@@ -593,8 +610,8 @@ class DatabaseAuthenticationIntegrationTest {
         assertThat(byMessage.get("bob-logistics").caller().tenantId()).isEqualTo(TENANT);
         assertThat(byMessage.get("bob-logistics").authorization().permissionCodes())
                 .containsExactlyInAnyOrder("chat:agent:invoke", "logistics:query");
-        verify(orderMapper).findOwnedOrder(TENANT, ALICE_ID, "10001");
-        verify(logisticsMapper).findOwnedLogistics(TENANT, "db-user-bob", "SF_TEST_10002");
+        verify(orderMapper).findOwnedOrder(ALICE_ID, "10001");
+        verify(logisticsMapper).findOwnedLogistics("db-user-bob", "SF_TEST_10002");
         verify(modelClient, times(4)).generateStream(any(ModelInput.class), any());
         expectIdentity(alice.session(), ALICE_ID);
         expectIdentity(bob.session(), "db-user-bob");
@@ -612,13 +629,13 @@ class DatabaseAuthenticationIntegrationTest {
             String username, String orderId, String forgedTenant, String forgedOwner) throws Exception {
         allowAllToolsForBothUsers();
         ClientState user = login(username, PASSWORD);
-        when(orderMapper.findOwnedOrder("other-tenant", "other-user", "20001"))
+        when(orderMapper.findOwnedOrder("other-user", "20001"))
                 .thenReturn(orderRow("20001", "FOREIGN_TRACK"));
         stubInaccessibleLookup("query_order", "orderId", orderId, forgedTenant, forgedOwner);
 
         assertThat(finishStream(startStream(user, "查询订单"), true)).contains("未找到可访问记录");
 
-        verify(orderMapper).findOwnedOrder(TENANT, username.equals("alice") ? ALICE_ID : "db-user-bob", orderId);
+        verify(orderMapper).findOwnedOrder(username.equals("alice") ? ALICE_ID : "db-user-bob", orderId);
         verify(modelClient, times(2)).generateStream(any(ModelInput.class), any());
         verifyNoInteractions(logisticsMapper, difyWorkflowClient);
     }
@@ -634,7 +651,7 @@ class DatabaseAuthenticationIntegrationTest {
             String username, String trackingNo, String forgedTenant, String forgedOwner) throws Exception {
         allowAllToolsForBothUsers();
         ClientState user = login(username, PASSWORD);
-        when(logisticsMapper.findOwnedLogistics("other-tenant", "other-user", "FOREIGN_TRACK"))
+        when(logisticsMapper.findOwnedLogistics("other-user", "FOREIGN_TRACK"))
                 .thenReturn(logisticsRow("FOREIGN_TRACK", "private-other-tenant-location"));
         stubInaccessibleLookup("query_logistics", "trackingNo", trackingNo, forgedTenant, forgedOwner);
 
@@ -642,7 +659,7 @@ class DatabaseAuthenticationIntegrationTest {
         assertThat(body).contains("未找到可访问记录").doesNotContain("private-other-tenant-location");
 
         verify(logisticsMapper).findOwnedLogistics(
-                TENANT, username.equals("alice") ? ALICE_ID : "db-user-bob", trackingNo);
+                username.equals("alice") ? ALICE_ID : "db-user-bob", trackingNo);
         verify(modelClient, times(2)).generateStream(any(ModelInput.class), any());
         verifyNoInteractions(orderMapper, difyWorkflowClient);
     }
@@ -682,8 +699,8 @@ class DatabaseAuthenticationIntegrationTest {
         assertThat(finishStream(startStream(user, "查询我的订单和物流"), true)).contains("本人订单物流查询完成");
 
         String userId = username.equals("alice") ? ALICE_ID : "db-user-bob";
-        verify(orderMapper).findOwnedOrder(TENANT, userId, orderId);
-        verify(logisticsMapper).findOwnedLogistics(TENANT, userId, trackingNo);
+        verify(orderMapper).findOwnedOrder(userId, orderId);
+        verify(logisticsMapper).findOwnedLogistics(userId, trackingNo);
         verify(modelClient, times(3)).generateStream(any(ModelInput.class), any());
         verifyNoInteractions(difyWorkflowClient);
     }
@@ -696,9 +713,9 @@ class DatabaseAuthenticationIntegrationTest {
         ClientState alice = login("alice", PASSWORD);
         var failure = new DataAccessResourceFailureException("private-business-storage-error");
         if (toolName.equals("query_order")) {
-            when(orderMapper.findOwnedOrder(TENANT, ALICE_ID, identifier)).thenThrow(failure);
+            doThrow(failure).when(orderMapper).findOwnedOrder(ALICE_ID, identifier);
         } else {
-            when(logisticsMapper.findOwnedLogistics(TENANT, ALICE_ID, identifier)).thenThrow(failure);
+            doThrow(failure).when(logisticsMapper).findOwnedLogistics(ALICE_ID, identifier);
         }
         when(modelClient.generateStream(any(ModelInput.class), any()))
                 .thenReturn(proposal("storage-call", toolName, mapper.writeValueAsString(Map.of(field, identifier))));
@@ -726,12 +743,12 @@ class DatabaseAuthenticationIntegrationTest {
         }).when(modelClient).generateStream(any(ModelInput.class), any());
 
         assertThat(finishStream(startStream(alice, "第一次查询"), true)).contains("\"text\":\"可访问\"");
-        when(orderMapper.findOwnedOrder(TENANT, ALICE_ID, "10001")).thenReturn(null);
+        doReturn(null).when(orderMapper).findOwnedOrder(ALICE_ID, "10001");
         visible.set(false);
         assertThat(finishStream(startStream(alice, "归属变化后再次查询"), true)).contains("\"text\":\"不可访问\"");
 
         verify(accountMapper).findLoginAccount(TENANT, "alice");
-        verify(orderMapper, times(2)).findOwnedOrder(TENANT, ALICE_ID, "10001");
+        verify(orderMapper, times(2)).findOwnedOrder(ALICE_ID, "10001");
         verifyNoInteractions(logisticsMapper, difyWorkflowClient);
     }
 

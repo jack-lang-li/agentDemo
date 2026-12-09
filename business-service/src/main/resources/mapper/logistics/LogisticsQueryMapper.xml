@@ -23,8 +23,7 @@
         INNER JOIN biz_order o
         ON o.tenant_id = s.tenant_id
         AND o.order_id = s.order_id
-        WHERE s.tenant_id = #{tenantId}
-        AND o.owner_user_id = #{ownerUserId}
+        WHERE o.owner_user_id = #{ownerUserId}
         AND s.tracking_no = #{trackingNo}
     </select>
 
