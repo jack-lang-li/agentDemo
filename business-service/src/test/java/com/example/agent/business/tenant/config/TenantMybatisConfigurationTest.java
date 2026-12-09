@@ -37,11 +37,12 @@ class TenantMybatisConfigurationTest {
     private final TenantLineInnerInterceptor interceptor = new TenantLineInnerInterceptor(handler);
 
     @Test
-    void shouldRegisterSingleTenantLineInnerInterceptor() {
+    void shouldRegisterWriteGuardBeforeTenantLineInnerInterceptor() {
         MybatisPlusInterceptor mybatisPlusInterceptor = config.mybatisPlusInterceptor(handler);
-        assertThat(mybatisPlusInterceptor.getInterceptors())
-                .hasSize(1)
-                .first()
+        assertThat(mybatisPlusInterceptor.getInterceptors()).hasSize(2);
+        assertThat(mybatisPlusInterceptor.getInterceptors().get(0))
+                .isInstanceOf(TenantWriteGuardInnerInterceptor.class);
+        assertThat(mybatisPlusInterceptor.getInterceptors().get(1))
                 .isInstanceOf(TenantLineInnerInterceptor.class);
     }
 

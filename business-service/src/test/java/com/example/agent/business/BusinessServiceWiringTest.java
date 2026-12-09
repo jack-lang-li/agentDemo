@@ -4,10 +4,12 @@ import com.example.agent.agent.AgentRunner;
 import com.example.agent.agent.DefaultAgentRunner;
 import com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor;
 import com.baomidou.mybatisplus.extension.plugins.handler.TenantLineHandler;
+import com.baomidou.mybatisplus.extension.plugins.inner.TenantLineInnerInterceptor;
 import com.example.agent.business.integration.dify.DifyWorkflowClient;
 import com.example.agent.business.order.adapter.persistence.mapper.OrderQueryMapper;
 import com.example.agent.business.logistics.adapter.persistence.mapper.LogisticsQueryMapper;
 import com.example.agent.business.tenant.async.TenantTaskDecorator;
+import com.example.agent.business.tenant.config.TenantWriteGuardInnerInterceptor;
 import com.example.agent.business.tenant.web.LoginTenantResolver;
 import com.example.agent.business.tenant.web.TenantContextFilter;
 import com.example.agent.llm.api.ModelClient;
@@ -80,6 +82,12 @@ class BusinessServiceWiringTest {
         assertThat(context.getBeansOfType(TenantTaskDecorator.class)).hasSize(1);
         assertThat(context.getBeansOfType(TenantLineHandler.class)).hasSize(1);
         assertThat(context.getBeansOfType(MybatisPlusInterceptor.class)).hasSize(1);
+        MybatisPlusInterceptor mybatisPlusInterceptor = context.getBean(MybatisPlusInterceptor.class);
+        assertThat(mybatisPlusInterceptor.getInterceptors()).hasSize(2);
+        assertThat(mybatisPlusInterceptor.getInterceptors().get(0))
+                .isInstanceOf(TenantWriteGuardInnerInterceptor.class);
+        assertThat(mybatisPlusInterceptor.getInterceptors().get(1))
+                .isInstanceOf(TenantLineInnerInterceptor.class);
         assertThat(context.getBeansOfType(TenantContextFilter.class)).isEmpty();
     }
 

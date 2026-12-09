@@ -51,6 +51,10 @@ public class TenantMybatisConfiguration {
         MybatisPlusInterceptor interceptor =
                 new MybatisPlusInterceptor();
 
+        // 守卫必须在租户改写插件之前，确保审查的是业务原始 SQL。
+        interceptor.addInnerInterceptor(
+                new TenantWriteGuardInnerInterceptor(handler)
+        );
         interceptor.addInnerInterceptor(
                 new TenantLineInnerInterceptor(handler)
         );

@@ -1,12 +1,25 @@
 # 待实施需求与既有方案
 
-基线为 `dev_20261108` 的 `0b50d67`。任务状态以当前源码为准，方案来源为 [迁移草稿](migration/chat_1.md) 和 [多模块改造说明](multi-module-refactor.md)。T1 先于 T2 是既定分期。T3 排在 T4 前是本次交接按现有鉴权链路给出的优先顺序，两项没有实现依赖。现有接口、表结构和已交付能力见 [项目全貌](PROJECT_CONTEXT.md)。
+基线为 `dev_20261108` 的 `18b06d4`（含 `10668ca` 落地 T1）。任务状态以当前源码与实测结果为准，历史方案来源为 [迁移草稿](migration/chat_1.md) 和 [多模块改造说明](multi-module-refactor.md)，长期演进主线已确立为**多租户「智能电商履约与售后风控中台」**。现有接口、表结构和已交付能力见 [项目全貌](PROJECT_CONTEXT.md)。
 
 下文业务 Java 路径相对于 `business-service/src/main/java/com/example/agent/business/`，业务资源相对于 `business-service/src/main/resources/`。
 
+## 系统演进总路线：多租户智能电商履约与售后风控中台
+
+在既有“多租户 + RBAC + 正向订单/运单 + 自建 Agent SSE / Dify 双通道”底座上，按**模块化单体（`business-service`）+ 独立内部模型网关（`llm-service`）**分四阶段循序推进。所有高阶技术特性均由真实逆向交易、资损防护与多角色协同痛点驱动：
+
+| 阶段 | 核心业务与能力进件 | 承载的核心工程难点 | 关联近期任务 |
+| --- | --- | --- | --- |
+| **阶段一：多租户读写闭环与会话底座** | 真实 MySQL 验收查询隔离；落地写入租户约束；多轮聊天会话/消息/工具轨迹持久化；集中会话与能力发现契约。 | **多租户读写防越权**、Session 即时授权撤销、前后端权限契约对齐。 | **T1 收尾 → T2 → T3**（及会话持久化、跨端 D1/D2） |
+| **阶段二：正向订单扩展与逆向售后（HITL）** | 扩充订单明细/金额/签收状态机与物流轨迹；新增售后域（仅退款/退货退款/改地址）；实现 **Agent 写工具两阶段确认（预检提案 → 用户确认 → 落库）**。 | **幂等**（一次性 `confirmToken` + 唯一约束防双倍退款）、**并发**（订单级 Redis 分布式锁 + 状态机乐观锁防“钱退货发”与拆单退穿）。 | 阶段二专项立项（按规范先定类/表/步骤） |
+| **阶段三：风控判责、B 端坐席工单与异步解耦** | 售后风控规则链（时效、物流签收交叉核验、高频退货拦截）；争议单转客服工单与主管特批；打通 Dify 售后政策 RAG；退款与通知异步化。 | **风控**（自动秒退 vs 人工兜底博弈）、**多层数据权限**（本人 / 坐席分配 / 部门主管）、**异步与解耦**（Transactional Outbox + MQ + 指数退避重试 + 超时升级巡检）。 | 阶段三专项立项 |
+| **阶段四：内部 AI 模型网关与治理** | `business-service` 切换远程调用 `8081` `llm-service`；补齐多模型路由、租户 Token 配额计量、并发限流与调用审计面板。 | **进程与慢 IO 解耦**（隔离模型长连接阻塞核心交易线程池）、服务间鉴权、流式增量透传与熔断限流。 | **T4** + 网关治理扩展 |
+
+> **推进纪律**：`T1–T4` 已有既定技术框架；后续阶段二至四的业务子项在动手前，均须严格按 `AGENTS.md` 规范先用中文列出涉及的表迁移、类、方法签名和实施步骤，经确认后再逐项转入实施。
+
 ## T1 统一租户作用域与 SQL 自动过滤
 
-**[未开始]** 下列七个类、JSQLParser 依赖、安全链和 SSE 接入均待落地。订单与物流 Mapper 仍显式传租户。独立预演用 MyBatis-Plus 3.5.18 和 JSQLParser 5.4 跑过 SQL 改写和上下文检查，本机记录为 `logs/tenant-foundation-preview.log`。真实 MySQL 验收在工程落地后进行。
+**[工程代码与回归测试已完成（`10668ca`），待真实 MySQL 手测验收收尾]** 下列七个核心类、JSQLParser 依赖、安全链过滤器、SSE 任务装饰器、订单/物流两参数 Mapper 及专项回归测试均已落地，全工程 `mvn test` 336 项测试全部通过。唯一剩余收尾项为在真实 MySQL 环境下核对 `APP_TENANT_ID` 与存量数据并完成登录与本人订单/物流手测。
 
 **目标** 让已接入 MyBatis 的租户表默认受到 SQL 层隔离，减少 Mapper 漏加条件的风险。本人归属继续由业务层及查询约束。
 
@@ -39,16 +52,21 @@
 - 可信非 HTTP 入口在进入事务或 Mapper 前用 `try-with-resources` 开作用域。新线程池接任务装饰器。拒绝透传客户端租户头或参数、使用可继承线程变量、在作用域或事务内切租、解析失败时执行原 SQL。直接 JDBC 属旁路，须单独落实租户约束。
 - 用实际改写验证 Mapper XML、注解 SQL、MyBatis-Plus 常规方法及 Wrapper。复杂 SQL 使用明确别名与标准 JOIN，并验证子查询、UNION、共享表豁免和新表默认过滤。缺失或错配租户必须在访问租户表前失败。
 - 验证登录和 SSE 取得正确租户，异常及线程复用后无残留。同租户嵌套能恢复外层，授权快照和 SQL 租户始终一致。覆盖跨租户同编号、同租户他人数据、无运单的 `LEFT JOIN`、原权限及响应契约。
-- 同步 `OrderQueryServiceTest`、`LogisticsQueryServiceTest`、`BusinessDataMapperConfigurationTest`、`DatabaseAuthenticationIntegrationTest` 和受影响的装配测试。SSE 回归组合生产租户装饰器与首次 MockMvc 派发闩锁，结束后恢复原装饰器。工程内回归通过后由用户手测真实 MySQL。
+- 已完成 `TenantContextTest`、`TenantContextFilterTest`、`TenantTaskDecoratorTest`、`TenantMybatisConfigurationTest` 以及 `OrderQueryServiceTest`、`LogisticsQueryServiceTest`、`BusinessDataMapperConfigurationTest`、`DatabaseAuthenticationIntegrationTest`、`BusinessServiceWiringTest`、`ChatIntegrationTest`、`AuthenticationIntegrationTest` 同步与回归（336 项全绿）。待用户手测真实 MySQL 后正式归档 T1。
 
 ## T2 租户写入约束与新表规范
 
-**[未开始]** 写入原则和新表规则已定，具体组件、批量实现、特殊 SQL 支持范围和迁移脚本待设计。依赖 T1 的可信作用域。
+**[工程代码与回归测试已完成，待随首个真实业务写表（聊天持久化）完成 MySQL 写入手测]** 依赖 T1 的可信作用域与 `TenantLineHandler`，已落地 SQL 写入守卫与 Flyway 新表规范自动化自检，全工程 `mvn clean verify` 367 项测试全部通过。
 
-- **目标** 让新增记录由服务端确定租户，防止普通更新移动记录归属，并把租户约束固化到后续业务表。
-- **既定技术方案** 插入从当前作用域确定 `tenant_id`，显式给值时校验与作用域一致，普通更新禁止改租户列。覆盖 MyBatis-Plus 实体与 Wrapper、Mapper 手写 SQL、批量操作和 upsert。自动填充只负责默认值，写约束须校验显式值。查询插件在 INSERT 已含租户列时可跳过追加，不能依赖其自动校验。
-- **涉及文件与表** T1 的 `TenantMybatisConfiguration`、业务写入约束组件、后续写入实体及 Mapper、专门回归测试。新增租户表用 `tenant_id NOT NULL`、租户内唯一键或索引及带租户的复合外键。以 `biz_order`、`biz_order_shipment` 的约束为参考。共享表豁免显式审查。若需调整结构，追加新的 Flyway 版本。
-- **边界与验收** 无作用域、显式错租户、尝试修改租户列必须拒绝。批量操作覆盖整批租户一致性与失败行为。支持的 upsert 验证唯一键冲突不会更新其他租户的记录，明确拒绝未支持的写入形式。保留现有查询和隔离回归，再手测实际写 SQL。
+- **目标** 让新增记录的租户完全由服务端作用域决定，禁止普通更新篡改记录所属租户，并将新表租户结构约束固化到持续回归中。
+- **已落地实现与口径**
+  - `tenant/config/TenantWriteGuardInnerInterceptor.java`：在 `Executor.update` 阶段审查业务原始写 SQL（只检查不改写），复用同一个 `TenantLineHandler.ignoreTable` 豁免共享表 `iam_permission`。
+  - **已确认口径**：① `INSERT` 必须显式列出列名且禁止包含 `tenant_id`（租户由服务端插件统一补齐），放行单行及多行 `VALUES` 批量插入；② 禁止 `UPDATE ... SET tenant_id = ...` 篡改归属，放行标准单表 `UPDATE` 与单表 `DELETE`；③ 首版明确拒绝 `ON DUPLICATE KEY UPDATE`（upsert）、`INSERT ... SELECT`、`INSERT ... SET`、多表 `UPDATE`/`DELETE` 以及 `REPLACE INTO` 等未覆盖写入语句类型；④ 非法 SQL 解析失败时直接报错，不回退放行。
+  - `tenant/config/TenantMybatisConfiguration.java`：在唯一 `MybatisPlusInterceptor` 中将 `TenantWriteGuardInnerInterceptor` 注册在 `TenantLineInnerInterceptor` 之前，确保先审原始 SQL、再由租户插件补齐 `tenant_id`（缺少作用域时由租户插件明确拒绝）。
+- **验证与新表规范自检**
+  - `TenantWriteGuardInnerInterceptorTest`（30 项）覆盖全部 INSERT/UPDATE/DELETE/REPLACE/共享表规则、`beforeUpdate` 入口及与 `TenantLineInnerInterceptor` 的串联补齐与缺作用域拒绝。
+  - `TenantMybatisConfigurationTest` 与 `BusinessServiceWiringTest` 校验容器内 2 个内部拦截器的装配与顺序。
+  - `TenantTableConventionTest` 自动扫描 `db/migration/mysql/V*.sql`，强制每张非共享表具备 `tenant_id VARCHAR(...) NOT NULL`、以 `tenant_id` 开头的主键或唯一键，以及指向非共享表时带 `tenant_id` 的复合外键。当前尚无业务写表，真实 MySQL 写入手测将在后续“聊天会话持久化”落地首张写表时同步完成。
 
 ## T3 Redis 集中会话与授权撤销
 
@@ -72,16 +90,18 @@
 
 | 任务 | 需要确认 |
 | --- | --- |
-| T1 | 统一 SQL 拦截和本人范围已经定稿。落地时核对现有 `APP_TENANT_ID` 与已有租户值是否符合草稿的字符集和长度。若发现不兼容值，确认是迁移存量还是调整规则。 |
-| T2 | 确认首版放行的特殊和批量写入语法、upsert 支持范围及相应失败行为，再定组件和脚本。 |
+| T1 收尾 | 代码已按 `[A-Za-z0-9_-]{1,64}` 校验 `tenantId`，已完成基础登录及本人订单 MySQL 联调；后续可顺手在 `DEBUG` 日志中复核改写 SQL 及无运单 `LEFT JOIN` 场景后正式归档。 |
+| T2 收尾 | 首版写入约束口径已定稿并落地（放行单/多行 `INSERT ... VALUES`、单表 `UPDATE`/`DELETE`；拒绝显式 `tenant_id`、修改 `tenant_id`、upsert、`INSERT ... SELECT`/`SET`、多表写及 `REPLACE INTO`）。待首张业务写表（聊天持久化）落地时在真实 MySQL 补写 SQL 验收。 |
 | T3 | 确认哪些变更让哪些 Session 失效、最长登录时限、Redis 故障行为及现存 Cookie／会话的切换策略。 |
 | T4 | 确认跨服务 DTO 及流式传输和取消契约、服务身份凭证及内部路由。 |
 
-## 草稿中尚未定方案的方向
+## 后续阶段业务演进储备（按四阶段路线逐项细化立项）
 
-- **身份和管理** 账号、角色、授权管理接口，权限驱动的前端入口展示，甲方 SSO、员工组织同步。单实例多租户登录需同时调整 `LoginTenantResolver` 及数据库认证查询，可信租户来源仍待确定。
-- **会话和数据范围** 聊天持久化及会话／消息归属、部门范围、运行中 SSE 取消。
-- **运行保障** 登录限流、模型调用频率和并发限制、安全审计、TLS 与反向代理部署验收。
-- **异步与通知** 邮件短信适配。出现异步通知、同步或重试需求时再引入消息队列，并设计幂等、重试上限、失败补偿和一致性。
+以下方向已纳入上方**「多租户智能电商履约与售后风控中台」**总路线，进入对应阶段时再逐项冻结表结构、接口契约与验收口径：
 
-上述方向等待具体业务范围及验收口径。来源为 [迁移草稿](migration/chat_1.md)。
+- **阶段一扩展（会话与身份）**：多轮聊天会话表、消息表与工具调用轨迹表（受 T1/T2 租户约束保护）；前后端权限能力发现契约（联动前端 D1）；运行中 SSE 取消与后期账号/角色授权管理。
+- **阶段二核心（正向订单扩展与逆向售后 HITL）**：订单明细/金额/状态机扩展、物流轨迹事件表；售后申请与资格预检服务；Agent 写工具两阶段确认协议（预检生成 `confirmToken` → 用户确认 → 订单级 Redis 分布式锁 + 乐观锁幂等落库）。
+- **阶段三核心（风控、坐席工单与异步解耦）**：售后风控判责规则链（时效、签收状态核验、频次风控）；B 端客服工单流转、主管大额赔付特批及“本人 / 坐席 / 部门”多层数据权限；Dify 商家售后政策 RAG 工具集成；本地消息表（Outbox）+ MQ 异步退款/物流拦截通知与 SLA 超时巡检。
+- **阶段四核心（AI 网关与运行保障）**：基于 T4 `llm-service` 扩展租户级 Token 配额与账单、模型/登录频率与并发限流、多模型降级路由、全链路安全审计及生产反向代理 TLS 验收。
+
+历史背景来源见 [迁移草稿](migration/chat_1.md)。
