@@ -1,0 +1,82 @@
+# 项目全貌与历史决策
+
+基线为 `spring-agent-learning` 的 `dev_20261108` 分支，提交 `0b50d6793a4a19979254ae83b84c7e854ebb4c97`。2026-12-09 核对工作树及 `docs/migration/` 的全部内容，共一份草稿。本文的现状以同一基线的源码、配置、迁移和测试为准，方案依据见迁移草稿及下文 ADR。[迁移草稿](migration/chat_1.md)
+
+## 业务与模块
+
+项目从自建 Java Agent 的模型接入、工具调用和编排学习起步，现已把本地账号、租户内 RBAC 和本人业务数据查询接入同一条链路。当前场景是让登录用户通过自然语言查询自己的订单及其最新物流。另有 Dify Workflow 聊天入口。业务服务在 8080，本地装配模型客户端。8081 的模型服务独立启动，目前只暴露健康和应用信息。[父 POM](../pom.xml)
+
+| 模块 | 当前职责与入口 | 直接依赖的内部模块 |
+| --- | --- | --- |
+| `common-core` | 公共身份类型 `CallerContext(tenantId, callerType, callerId)`。类型可表达应用主体，当前聊天要求 `USER`。[CallerContext](../common-core/src/main/java/com/example/agent/common/core/context/CallerContext.java) | 无 |
+| `common-web` | 输出并刷新 SSE 事件。[SseWriter](../common-web/src/main/java/com/example/agent/common/web/sse/SseWriter.java) | 无 |
+| `llm-api` | 单次生成、流式回调、模型输入和工具调用契约。[ModelClient](../llm-api/src/main/java/com/example/agent/llm/api/ModelClient.java) | 无 |
+| `llm-client` | 远程调用边界，目前仅有包说明。[包说明](../llm-client/src/main/java/com/example/agent/llm/client/package-info.java) | `llm-api` |
+| `agent-core` | 通用 Agent 循环、按请求注册工具、校验及执行。[DefaultAgentRunner](../agent-core/src/main/java/com/example/agent/agent/DefaultAgentRunner.java) · [工具执行](../agent-core/src/main/java/com/example/agent/agent/tool/ToolCallExecutor.java) | `llm-api` |
+| `llm-provider-responses` | Responses HTTP 传输、编解码、上游 SSE 解析和显式装配。[协议代码](../llm-provider-responses/src/main/java/com/example/agent/llm/provider/responses/) | `llm-api` |
+| `llm-service` | 模型服务启动入口，独立装配 Responses。[LlmServiceApplication](../llm-service/src/main/java/com/example/agent/llm/service/LlmServiceApplication.java) · [配置](../llm-service/src/main/resources/application.yml) | `llm-api`、`llm-provider-responses` |
+| `business-service` | 聊天、身份、权限、订单、物流和 Dify。[BusinessServiceApplication](../business-service/src/main/java/com/example/agent/business/BusinessServiceApplication.java) · [配置](../business-service/src/main/resources/application.yml) · [业务源目录](../business-service/src/main/java/com/example/agent/business/) | `common-core`、`common-web`、`llm-api`、`agent-core`、`llm-provider-responses` |
+
+## 接口与数据流
+
+### 登录、会话与入口授权
+
+- 同源客户端按 `GET /api/auth/csrf → POST /api/auth/login → GET /api/auth/csrf → GET /api/auth/me` 建立登录态。登录 POST 使用表单 `username/password`，携带 Cookie 和 CSRF 响应给定的 `headerName/token`。成功返回 204、更新 Session ID 并作废登录前的 CSRF 令牌。`/me` 返回 `CallerContext`。带有效 CSRF 的 `POST /api/auth/logout` 清认证、失效 Session 并删除 `JSESSIONID`，返回 204。[安全配置](../business-service/src/main/java/com/example/agent/business/security/config/BusinessSecurityConfiguration.java) · [AuthController](../business-service/src/main/java/com/example/agent/business/identity/web/AuthController.java)
+- 数据库认证在一个 `REPEATABLE_READ` 只读事务里先用部署租户及用户名取账号、内部用户及 BCrypt 哈希，再用租户及内部用户 ID 取启用角色的去重权限。用户与账号均须启用。无效凭证、未知或停用账号统一为 401 `LOGIN_FAILED`，认证数据源异常为 503 `AUTH_SERVICE_UNAVAILABLE`。权限快照随登录 Session 保存。[认证适配器](../business-service/src/main/java/com/example/agent/business/identity/adapter/persistence/DatabaseUserDetailsService.java) · [账号 Mapper](../business-service/src/main/resources/mapper/identity/LocalAccountMapper.xml)
+- 两个聊天 POST 只接收业务字段 `message`，入口分别要求 `chat:agent:invoke` 和 `chat:workflow:invoke`。不带有效 CSRF 的 POST 可先得到 403 `CSRF_INVALID`，通过 CSRF 后未登录为 401 `UNAUTHENTICATED`，已登录但缺权限为 403 `FORBIDDEN`。未登记的普通请求默认拒绝。业务端健康公开，应用信息要求登录。[安全配置](../business-service/src/main/java/com/example/agent/business/security/config/BusinessSecurityConfiguration.java) · [认证集成测试](../business-service/src/test/java/com/example/agent/business/AuthenticationIntegrationTest.java)
+- 草稿记录的前端位于独立仓库 `C:/GPTproject/codeAgentApp`，相关入口为 `LoginView.vue`、`App.vue`、`useAuth.ts`、`src/api/auth.ts`、`src/api/http.ts`、`vite.config.ts`。其同源 `/api` 和 Vite 代理约定由浏览器管理 Cookie。草稿记录的客户端行为是 401 清登录态，`CSRF_INVALID` 清旧令牌并用 `/me` 检查登录态，原聊天请求由用户决定是否重发。本次核对覆盖后端，前端记录来源于草稿。[前端历史记录](migration/chat_1.md#1-已达成的功能与实现要点)
+
+### 聊天、模型与工具
+
+1. `ChatController` 在请求线程从 Spring Security 的主体和实际 authorities 构造不可变 `CallerAuthorization`，放入 `ChatCommand`。`DefaultChatService` 经注册表选择执行器。SSE 工作线程使用传入的命令和授权包装器，通用 `AgentRequest` 仍只承载提示词、问题、工具与轮数。[ChatController](../business-service/src/main/java/com/example/agent/business/chat/web/ChatController.java) · [聊天执行器](../business-service/src/main/java/com/example/agent/business/chat/execution/) · [AgentRequest](../agent-core/src/main/java/com/example/agent/agent/AgentRequest.java)
+2. `POST /api/chat/chat` 走 `LocalAgentExecutor`。拥有 `order:query` 或 `logistics:query` 才会注册对应的 `query_order`、`query_logistics`。零工具仍可普通聊天。注册表限定当次工具，`AuthorizedAgentTool` 执行前复核并传递可信身份，应用服务再校验 USER 主体、权限及数据归属。模型只提供 `orderId` 或 `trackingNo`。[本地执行器](../business-service/src/main/java/com/example/agent/business/chat/execution/impl/LocalAgentExecutor.java) · [工具授权包装器](../business-service/src/main/java/com/example/agent/business/security/authorization/AuthorizedAgentTool.java)
+3. `DefaultAgentRunner` 共用同步与流式循环，默认最多 5 次模型请求。Responses 适配器调用服务端配置的 `/v1/responses`，等待完整响应再执行工具。工具执行前检查当轮 `callId`、注册范围与 JSON 结构。已识别的工具业务入参异常作为结构化结果回传，协议、授权和运行异常按原链路传播。带原 `callId` 的工具结果和完整模型 output 进入下一轮，保留续接需要的 reasoning 等字段。最后一轮仍要求工具时直接按轮数耗尽处理。历史和工具只在本次请求内保存。[Agent 循环](../agent-core/src/main/java/com/example/agent/agent/DefaultAgentRunner.java) · [Responses 适配器](../llm-provider-responses/src/main/java/com/example/agent/llm/provider/responses/ResponsesModelClient.java)
+4. SSE 是 POST 的 `text/event-stream`，前端按增量读取 `status`、`delta`、`done`、`error`。成功才发 `done`，上游提前断流或失败按错误处理。收到部分正文后的 HTTP 200 仍可能以 `error` 结束，连接写入失败向上传播。MVC 线程池核心 4、最大 8、队列 32，异步请求超时 5 分钟。[ChatController](../business-service/src/main/java/com/example/agent/business/chat/web/ChatController.java) · [StreamMvcConfig](../business-service/src/main/java/com/example/agent/business/web/StreamMvcConfig.java)
+5. `POST /api/chat/dify` 走 `DifyWorkflowExecutor`，用内部用户 ID 作为 Dify 的 `user`，向已发布 Workflow 提交 `inputs.question` 并等待 blocking 结果。成功返回 `{"answer":"…"}`。输入校验或不可读取的请求体为 400，Dify 调用或工作流结果失败为 502。[DifyWorkflowClient](../business-service/src/main/java/com/example/agent/business/integration/dify/DifyWorkflowClient.java) · [全局异常处理](../business-service/src/main/java/com/example/agent/business/web/GlobalExceptionHandler.java)
+
+### 数据结构与隔离
+
+| 迁移 | 生效的数据约束 |
+| --- | --- |
+| V1 `iam_user` | `user_id` 是稳定主键，`(tenant_id, user_id)` 唯一并供租户内关系引用。 |
+| V2 `iam_local_account` | 每个内部用户最多一个本地账号，`(tenant_id, username)` 唯一，外键同时校验租户与用户。 |
+| V3 `iam_role`、`iam_permission`、`iam_user_role`、`iam_role_permission` | `iam_permission` 是全局目录。角色和两张关系表属于租户，租户内用户与角色关系使用复合外键。 |
+| V4／V5 | 登记入口和工具权限码。角色授权由关系表维护。 |
+| V6 `biz_order`、`biz_order_shipment` | 订单主键为 `(tenant_id, order_id)`，属主通过 `(tenant_id, owner_user_id)` 引用内部用户。运单主键为 `(tenant_id, tracking_no)`，`(tenant_id, order_id)` 唯一且引用订单。每个订单最多一个运单，运单保存位置和最新物流事件快照。 |
+
+业务数据按当前租户和本人双重过滤。两个 Mapper 目前都接收显式 `tenantId`、`ownerUserId` 和业务编号，JOIN 同时匹配租户及订单号。订单 `LEFT JOIN` 保留没有运单的订单，此时 `carrier/trackingNo` 可空。物流 `INNER JOIN` 回查订单归属。不存在与不可见统一返回 `found=false` 和原查询编号。[Flyway V1–V6](../business-service/src/main/resources/db/migration/mysql/) · [订单 Mapper](../business-service/src/main/resources/mapper/order/OrderQueryMapper.xml) · [物流 Mapper](../business-service/src/main/resources/mapper/logistics/LogisticsQueryMapper.xml)
+
+## 架构决策记录
+
+| ADR | 选择与取舍 |
+| --- | --- |
+| ADR-01 聊天策略与模型能力分层 | 应用服务通过稳定编码分派执行器，HTTP 入口可保留各自响应语义。自建 Agent 共享同步与流式循环，Dify 现阶段采用真实 blocking 接口。复用 `ModelClient` 只需一次调用，Agent 层才管理工具和续接。[执行策略](chat-executor-refactor.md) · [模型能力](model-capabilities-refactor.md) |
+| ADR-02 多模块渐进拆分 | 抽出契约、Agent、Responses 普通库，两个 Boot 应用只扫描各自包并显式装配。过渡期业务本地使用 Responses，以保留现有链路和独立运行能力。远程契约与传输作为下一阶段，Java 工具实例及回调留在业务进程。[多模块决策](multi-module-refactor.md) |
+| ADR-03 同源 Session 与分离的身份模型 | 同源 Vue 便于使用浏览器 Cookie、服务端会话撤销和 Spring Security 标准 CSRF。选用空闲超时及登录权限快照，代价是现有 Session 不即时感知数据库权限变化。内部用户、密码账号和租户授权分别建模，使未来 SSO 能映射既有业务归属。认证 Session 与未来聊天历史分开建模。[迁移草稿](migration/chat_1.md) |
+| ADR-04 按请求授权并限定本人数据 | 入口、工具、数据三层使用各自规则。SSE 前捕获授权快照，业务工具包装器显式携带调用者，减少线程耦合与未授权工具曝光。首版查询范围已经选定为当前租户内本人，部门范围留待业务需求。[迁移草稿](migration/chat_1.md) |
+| ADR-05 租户 SQL 拦截，分期落地 | 已定使用可信入口绑定作用域，MyBatis-Plus `TenantLineInnerInterceptor` 处理 SQL 表、别名和 JOIN 等结构。Spring AOP 可做方法级策略或审计，单靠方法切面无法覆盖这些 SQL 结构。先接查询、SSE 与默认表过滤，再收紧写入及新表规范。登录沿用部署租户，记录归属仍由业务控制。本决策待实施。[T1–T2](PENDING_PLANS.md) |
+| ADR-06 基础设施随场景接入 | MySQL 持续提供授权数据。集中会话阶段用 Redis 和 Spring Session，即使仍为单实例。消息队列等到异步通知、同步或重试有具体需求时接入，并配套幂等、重试上限、失败补偿和一致性处理。[迁移草稿](migration/chat_1.md) |
+
+## 运行与验证
+
+- 构建和启动命令见根目录开发约束。`business-service` 的 `application-dev.yml` 从 `DB_URL/DB_USERNAME/DB_PASSWORD` 取连接。普通 `dev` 走数据库，并用 `APP_TENANT_ID` 固定部署租户。`dev & dev-memory` 只切换到内存账号，使用 `APP_DEV_ALICE_PASSWORD/APP_DEV_BOB_PASSWORD`。测试由测试资源里的 `no-db-test` 隔离数据源和 Flyway，打包应用没有这份配置。运行回归时保留默认 classpath 配置搜索，确保能加载测试资源。数据库异常不会自动切换账号来源。[开发配置](../business-service/src/main/resources/application-dev.yml) · [测试隔离配置](../business-service/src/test/resources/application-no-db-test.yml)
+- 两个服务的模型密钥使用 `OPENAI_API_KEY`，配置的上游和模型为 DeepSeek Responses 及 `deepseek-flash`。更换 `provider` 标签本身不会切换协议实现。Dify 仅业务服务配置，需 `DIFY_API_KEY`，`DIFY_BASE_URL` 可覆写。模型与 Dify 的默认建连和读取超时为 10 秒及 90 秒。HTTP Session 默认空闲 30 分钟，`HttpOnly`、`SameSite=Lax`，HTTPS 部署设置 `SESSION_COOKIE_SECURE=true`。`LOG_FILE` 分进程设置，`APP_LOG_LEVEL` 控制应用包日志级别。[业务配置](../business-service/src/main/resources/application.yml) · [模型配置](../llm-service/src/main/resources/application.yml) · [运行命令](../AGENTS.md)
+- 对本提交的隔离副本，用 JDK 17、Maven 3.9.16 和本地依赖缓存运行离线 `mvn clean verify`。300 项测试全部通过，失败、错误、跳过均为 0。另以当前 POM 口径核对报告，105 项原迁移测试基线全部保留。回归覆盖安全装配、工具权限、Mapper SQL 及 SSE，数据库数据使用 Mapper 替身。真实 MySQL、模型和 Dify 未在本次联调，历史本人范围的手测结果见迁移草稿。[数据库认证集成测试](../business-service/src/test/java/com/example/agent/business/DatabaseAuthenticationIntegrationTest.java) · [原迁移基线](migration-test-baseline.json) · [迁移草稿](migration/chat_1.md)
+
+## 历史资料与当前实现的差异
+
+| 历史记录 | 当前实现与交接依据 |
+| --- | --- |
+| README 和早期改造文档称「无登录」「`demo-user-1`」「订单物流为模拟数据」「`common-core` 只有包说明」。 | 这些属于历史快照。现在走数据库认证、入口及工具 RBAC、本人订单与物流查询，`common-core` 提供 `CallerContext`。内存开发账号仅在显式开发配置下使用。业务到模型的远程调用仍未接通。[README](../README.md) · [迁移草稿](migration/chat_1.md) |
+| 早期文档或 V4 权限描述把工具授权写为未来工作，本机旧验证日志仍标记模拟工具待清理。 | V5、工具授权包装器及订单／物流服务已落地，生产工具直接调查询服务。旧注释与日志不决定当前进度。[权限常量](../business-service/src/main/java/com/example/agent/business/security/permission/BusinessPermissions.java) · [V5](../business-service/src/main/resources/db/migration/mysql/V5__seed_tool_permissions.sql) · [订单工具](../business-service/src/main/java/com/example/agent/business/order/tool/OrderTool.java) · [物流工具](../business-service/src/main/java/com/example/agent/business/logistics/tool/LogisticsTool.java) |
+| 迁移草稿记录了统一租户拦截方案及独立预演。 | 当前 Mapper 仍显式过滤。正式工程暂无作用域类、SQL 插件依赖或 SSE 租户装饰器。统一租户过滤继续按 T1 实施。[待实施任务](PENDING_PLANS.md) |
+| 多模块改造时记录 109 项测试，旧冒烟基线对匿名业务 POST 断言 400。 | 本次复跑通过 300 项。业务 POST 缺 CSRF 时返回 403，通过 CSRF 后未登录返回 401，输入校验发生在鉴权通过后。[多模块基线](multi-module-refactor.md) · [认证集成测试](../business-service/src/test/java/com/example/agent/business/AuthenticationIntegrationTest.java) |
+
+草稿目录只有一份来源，未发现草稿之间的方案冲突。代码已裁定的差异见上表，需进一步定口径的事项见[待实施任务](PENDING_PLANS.md)。
+
+## 已知技术债与环境依赖
+
+- `verify_migration.py` 的业务白名单漏了 POM 已放行的 `common-core`，本次复现脚本因此提前失败。`smoke_services.py` 沿用旧状态码，且未准备当前业务数据源与部署租户。两者是迁移期辅助，常规回归以 Maven 测试及约定手测为准。[依赖审计](../scripts/verify_migration.py) · [旧冒烟](../scripts/smoke_services.py)
+- V1–V6 建表并登记权限。开发库要能登录和查询，还需同租户账号、角色、授权关系及归属样本。现有非空库若无 Flyway 历史需独立处理，启动无自动 baseline。保留已执行版本及历史表。[迁移 SQL](../business-service/src/main/resources/db/migration/mysql/) · [Flyway 配置](../business-service/src/main/resources/application.yml)
+- 会话权限保持登录时的快照。退出使后续受保护请求需要重新登录，已开始的 SSE 仍持有当时的授权。上游调用的释放受读超时和连接状态影响，当前退出流程没有主动取消上游。会话集中撤销见 T3。[ChatController](../business-service/src/main/java/com/example/agent/business/chat/web/ChatController.java) · [待实施任务](PENDING_PLANS.md)
+- 同步客户端以 INFO 保存模型请求和响应原始正文，可能包含业务信息。Dify 失败日志也会记录上游错误文本。生产日志内容及保留策略尚待定。流式客户端保持无正文缓冲和整段日志拦截器。[模型日志拦截器](../llm-provider-responses/src/main/java/com/example/agent/llm/provider/responses/ModelHttpLoggingInterceptor.java) · [Dify 客户端](../business-service/src/main/java/com/example/agent/business/integration/dify/DifyWorkflowClient.java)
