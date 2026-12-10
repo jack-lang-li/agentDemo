@@ -1,6 +1,8 @@
 package com.example.agent.business;
 
 import com.example.agent.business.integration.dify.DifyWorkflowClient;
+import com.example.agent.business.chat.adapter.persistence.mapper.ChatConversationMapper;
+import com.example.agent.business.chat.adapter.persistence.mapper.ChatMessageMapper;
 import com.example.agent.business.order.adapter.persistence.mapper.OrderQueryMapper;
 import com.example.agent.business.logistics.adapter.persistence.mapper.LogisticsQueryMapper;
 import com.example.agent.llm.api.ModelClient;
@@ -79,6 +81,12 @@ class ChatIntegrationTest {
 
     @MockitoBean
     private LogisticsQueryMapper logisticsMapper;
+
+    @MockitoBean
+    private ChatConversationMapper chatConversationMapper;
+
+    @MockitoBean
+    private ChatMessageMapper chatMessageMapper;
 
     private final MockMvc mockMvc;
 

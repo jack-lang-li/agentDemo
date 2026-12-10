@@ -1,6 +1,8 @@
 package com.example.agent.agent;
 
+import com.example.agent.agent.tool.model.ToolTraceRecord;
 import com.example.agent.llm.api.ModelClient;
+import com.example.agent.llm.api.model.ConversationMessage;
 import com.example.agent.llm.api.model.ModelInput;
 import com.example.agent.testsupport.RecordingTool;
 import com.example.agent.agent.tool.ToolCallExecutor;
@@ -163,5 +165,44 @@ class DefaultAgentRunnerTest {
         }
         assertThat(first.executions()).hasValue(1);
         assertThat(second.executions()).hasValue(1);
+    }
+
+    @Test
+    void shouldForwardConversationHistoryAndEmitToolTracesDuringStream() {
+        RecordingTool tool = new RecordingTool("query_logistics", Map.of("location", "南宁"));
+        AtomicInteger round = new AtomicInteger();
+        when(model.generateStream(any(), any())).thenAnswer(invocation -> {
+            if (round.getAndIncrement() == 0) {
+                return proposal("call-track", tool.name(), "{\"trackingNo\":\"SF001\"}");
+            }
+            Consumer<String> delta = invocation.getArgument(1);
+            delta.accept("包裹在南宁");
+            return answer("包裹在南宁");
+        });
+
+        List<ConversationMessage> history = List.of(
+                ConversationMessage.user("查订单 10001"),
+                ConversationMessage.assistant("运单号 SF001")
+        );
+        List<ToolTraceRecord> traces = new ArrayList<>();
+        List<String> deltas = new ArrayList<>();
+
+        runner.runStream(
+                new AgentRequest("它的物流到哪了", List.of(tool), history),
+                deltas::add,
+                status -> { },
+                traces::add
+        );
+
+        assertThat(deltas).containsExactly("包裹在南宁");
+        assertThat(traces).hasSize(1);
+        assertThat(traces.get(0).callId()).isEqualTo("call-track");
+        assertThat(traces.get(0).toolName()).isEqualTo("query_logistics");
+        assertThat(traces.get(0).status()).isEqualTo("SUCCESS");
+
+        ArgumentCaptor<ModelInput> inputs = ArgumentCaptor.forClass(ModelInput.class);
+        verify(model, times(2)).generateStream(inputs.capture(), any());
+        assertThat(inputs.getAllValues().get(0).history()).isEqualTo(history);
+        assertThat(inputs.getAllValues().get(1).history()).isEqualTo(history);
     }
 }

@@ -1,6 +1,8 @@
 package com.example.agent.business;
 
 import com.example.agent.business.identity.security.AuthenticatedUser;
+import com.example.agent.business.chat.adapter.persistence.mapper.ChatConversationMapper;
+import com.example.agent.business.chat.adapter.persistence.mapper.ChatMessageMapper;
 import com.example.agent.business.order.adapter.persistence.mapper.OrderQueryMapper;
 import com.example.agent.business.logistics.adapter.persistence.mapper.LogisticsQueryMapper;
 import com.example.agent.business.integration.dify.DifyWorkflowClient;
@@ -81,6 +83,12 @@ class AuthenticationIntegrationTest {
 
     @MockitoBean
     private LogisticsQueryMapper logisticsMapper;
+
+    @MockitoBean
+    private ChatConversationMapper chatConversationMapper;
+
+    @MockitoBean
+    private ChatMessageMapper chatMessageMapper;
 
     @ParameterizedTest
     @ValueSource(strings = {"/api/auth/me", "/actuator/info"})

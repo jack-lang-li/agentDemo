@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+
+<mapper namespace="com.example.agent.business.chat.adapter.persistence.mapper.ChatConversationMapper">
+
+    <resultMap id="chatConversation"
+               type="com.example.agent.business.chat.adapter.persistence.model.ChatConversationRow">
+        <id property="conversationId" column="conversation_id"/>
+        <result property="ownerUserId" column="owner_user_id"/>
+        <result property="channelCode" column="channel_code"/>
+        <result property="title" column="title"/>
+        <result property="lastMessageAt" column="last_message_at"/>
+        <result property="createdAt" column="created_at"/>
+    </resultMap>
+
+    <insert id="insertConversation">
+        INSERT INTO biz_chat_conversation
+            (conversation_id, owner_user_id, channel_code, title, last_message_at)
+        VALUES
+            (#{conversationId}, #{ownerUserId}, #{channelCode}, #{title}, #{lastMessageAt})
+    </insert>
+
+    <select id="findOwnedConversation"
+            resultMap="chatConversation"
+            useCache="false">
+        SELECT
+            c.conversation_id,
+            c.owner_user_id,
+            c.channel_code,
+            c.title,
+            c.last_message_at,
+            c.created_at
+        FROM biz_chat_conversation c
+        WHERE c.owner_user_id = #{ownerUserId}
+        AND c.conversation_id = #{conversationId}
+    </select>
+
+    <select id="listOwnedConversations"
+            resultMap="chatConversation"
+            useCache="false">
+        SELECT
+            c.conversation_id,
+            c.owner_user_id,
+            c.channel_code,
+            c.title,
+            c.last_message_at,
+            c.created_at
+        FROM biz_chat_conversation c
+        WHERE c.owner_user_id = #{ownerUserId}
+        ORDER BY c.last_message_at DESC, c.conversation_id DESC
+        LIMIT #{limit}
+    </select>
+
+    <update id="updateLastMessageAt">
+        UPDATE biz_chat_conversation
+        SET last_message_at = #{lastMessageAt}
+        WHERE owner_user_id = #{ownerUserId}
+        AND conversation_id = #{conversationId}
+    </update>
+
+</mapper>

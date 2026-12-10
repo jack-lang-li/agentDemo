@@ -1,6 +1,7 @@
 package com.example.agent.agent;
 
 import com.example.agent.agent.tool.AgentTool;
+import com.example.agent.llm.api.model.ConversationMessage;
 
 import java.util.List;
 
@@ -20,7 +21,8 @@ public record AgentRequest(
         String systemPrompt,
         String message,
         List<AgentTool> tools,
-        int maxModelRounds) {
+        int maxModelRounds,
+        List<ConversationMessage> history) {
 
     public static final int DEFAULT_MAX_MODEL_ROUNDS = 5;
 
@@ -32,13 +34,26 @@ public record AgentRequest(
             throw new IllegalArgumentException("模型调用轮数必须大于 0");
         }
         tools = List.copyOf(tools);
+        history = history == null ? List.of() : List.copyOf(history);
+    }
+
+    public AgentRequest(
+            String systemPrompt,
+            String message,
+            List<AgentTool> tools,
+            int maxModelRounds) {
+        this(systemPrompt, message, tools, maxModelRounds, List.of());
     }
 
     public AgentRequest(String message, List<AgentTool> tools) {
-        this(null, message, tools, DEFAULT_MAX_MODEL_ROUNDS);
+        this(null, message, tools, DEFAULT_MAX_MODEL_ROUNDS, List.of());
+    }
+
+    public AgentRequest(String message, List<AgentTool> tools, List<ConversationMessage> history) {
+        this(null, message, tools, DEFAULT_MAX_MODEL_ROUNDS, history);
     }
 
     public AgentRequest(String systemPrompt, String message, List<AgentTool> tools) {
-        this(systemPrompt, message, tools, DEFAULT_MAX_MODEL_ROUNDS);
+        this(systemPrompt, message, tools, DEFAULT_MAX_MODEL_ROUNDS, List.of());
     }
 }

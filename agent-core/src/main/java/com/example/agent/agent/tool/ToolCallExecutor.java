@@ -1,6 +1,7 @@
 package com.example.agent.agent.tool;
 
 import com.example.agent.agent.tool.enums.ToolErrorCode;
+import com.example.agent.agent.tool.model.ToolTraceRecord;
 import com.example.agent.llm.api.model.ToolCall;
 import com.example.agent.agent.tool.model.ToolExecutionResult;
 import com.example.agent.llm.api.model.ToolResult;
@@ -12,10 +13,8 @@ import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Set;
+import java.util.*;
+import java.util.function.Consumer;
 
 /**
  * 公共工具执行能力：校验模型调用、限定本次可用工具、执行并序列化结果。
@@ -39,8 +38,32 @@ public class ToolCallExecutor {
      * @return 业务结果的 JSON 文本列表，顺序与请求一致
      */
     public List<ToolResult> execute(List<ToolCall> calls, ToolRegistry registry) {
+        return execute(calls, registry, trace -> { });
+    }
+
+    /**
+     * 按模型给出的顺序执行本轮工具，并在每次执行完成后通过回调输出轨迹记录。
+     */
+    public List<ToolResult> execute(
+            List<ToolCall> calls,
+            ToolRegistry registry,
+            Consumer<ToolTraceRecord> onToolTrace) {
+
+        Objects.requireNonNull(onToolTrace, "工具轨迹回调不能为空");
+
+        List<PreparedCall> prepared = prepareCalls(calls, registry);
+        List<ToolResult> results = new ArrayList<>();
+        for (PreparedCall item : prepared) {
+            results.add(executeSingle(item, onToolTrace));
+        }
+        return List.copyOf(results);
+    }
+
+    /** 先校验本轮所有工具调用的 callId、注册范围与 JSON 对象格式，再执行业务工具。 */
+    private List<PreparedCall> prepareCalls(List<ToolCall> calls, ToolRegistry registry) {
         List<PreparedCall> prepared = new ArrayList<>();
         Set<String> callIds = new HashSet<>();
+
         for (ToolCall call : calls) {
             if (call.callId() == null || call.callId().isBlank()) {
                 throw new IllegalArgumentException("工具调用缺少call_id");
@@ -48,73 +71,85 @@ public class ToolCallExecutor {
             if (!callIds.add(call.callId())) {
                 throw new IllegalArgumentException("本轮工具调用的call_id重复：" + call.callId());
             }
+
             AgentTool tool = registry.getRequired(call.name());
             if (call.arguments() == null) {
                 throw new IllegalArgumentException("工具调用缺少参数");
             }
 
-            JsonNode arguments;
-            try {
-                arguments = objectMapper.readTree(call.arguments());
-            } catch (JsonProcessingException exception) {
-                throw new IllegalArgumentException("工具参数不是合法JSON", exception);
-            }
-            if (arguments == null || !arguments.isObject()) {
-                throw new IllegalArgumentException("工具参数必须是JSON对象");
-            }
+            JsonNode arguments = parseArgumentsObject(call.arguments());
             prepared.add(new PreparedCall(call, tool, arguments));
         }
 
-        List<ToolResult> results = new ArrayList<>();
-        for (PreparedCall item : prepared) {
+        return prepared;
+    }
 
-            ToolExecutionResult executionResult;
+    private JsonNode parseArgumentsObject(String rawArguments) {
+        JsonNode arguments;
+        try {
+            arguments = objectMapper.readTree(rawArguments);
+        } catch (JsonProcessingException exception) {
+            throw new IllegalArgumentException("工具参数不是合法JSON", exception);
+        }
 
-            try {
-                // 1. 工具正常返回：包装业务数据。
-                Object businessData = item.tool().execute(item.arguments());
-                executionResult = ToolExecutionResult.success(businessData);
+        if (arguments == null || !arguments.isObject()) {
+            throw new IllegalArgumentException("工具参数必须是JSON对象");
+        }
+        return arguments;
+    }
 
-            } catch (InvalidToolArgumentsException exception) {
+    /** 执行单个工具、统计耗时，并通过回调输出本次工具轨迹。 */
+    private ToolResult executeSingle(
+            PreparedCall item,
+            Consumer<ToolTraceRecord> onToolTrace) {
 
-                // 2. 只把明确的输入错误转换成模型可读取的结果。
-                // 此处不重试，后续由模型根据错误信息决定是否重新调用。
-                executionResult = ToolExecutionResult.failure(
-                        ToolErrorCode.INVALID_ARGUMENTS,
-                        exception.getMessage()
-                );
+        long startNanos = System.nanoTime();
+        ToolExecutionResult executionResult;
 
-                logger.warn(
-                        "工具参数校验失败：name={}, callId={}, message={}",
-                        item.call().name(),
-                        item.call().callId(),
-                        exception.getMessage()
-                );
-            }
-
-            // 3. 序列化整个执行结果，而不再只序列化业务数据。
-            String output;
-            try {
-                output = objectMapper.writeValueAsString(executionResult);
-            } catch (JsonProcessingException exception) {
-                // 序列化失败属于程序处理错误，本节继续向上传播。
-                throw new IllegalStateException(
-                        "工具结果序列化失败", exception
-                );
-            }
-
-            // 4. 保留原callId。
-            // AgentRunner和协议适配器继续使用现有ToolResult完成回传。
-            results.add(new ToolResult(item.call().callId(), output));
-
-            logger.info(
-                    "工具执行完成：name={}, callId={}, status={}",
+        try {
+            Object businessData = item.tool().execute(item.arguments());
+            executionResult = ToolExecutionResult.success(businessData);
+        } catch (InvalidToolArgumentsException exception) {
+            executionResult = ToolExecutionResult.failure(
+                    ToolErrorCode.INVALID_ARGUMENTS,
+                    exception.getMessage()
+            );
+            logger.warn(
+                    "工具参数校验失败：name={}, callId={}, message={}",
                     item.call().name(),
                     item.call().callId(),
-                    executionResult.status().getValue()
+                    exception.getMessage()
             );
         }
-        return List.copyOf(results);
+
+        long durationMs = (System.nanoTime() - startNanos) / 1_000_000L;
+        String output = serializeResult(executionResult);
+        String status = executionResult.status().getValue();
+
+        onToolTrace.accept(new ToolTraceRecord(
+                item.call().callId(),
+                item.call().name(),
+                item.call().arguments(),
+                output,
+                status,
+                durationMs
+        ));
+
+        logger.info(
+                "工具执行完成：name={}, callId={}, status={}",
+                item.call().name(),
+                item.call().callId(),
+                status
+        );
+        return new ToolResult(item.call().callId(), output);
+    }
+
+    private String serializeResult(ToolExecutionResult executionResult) {
+        try {
+            return objectMapper.writeValueAsString(executionResult);
+        } catch (JsonProcessingException exception) {
+            throw new IllegalStateException("工具结果序列化失败", exception);
+        }
     }
 
     private record PreparedCall(ToolCall call, AgentTool tool, JsonNode arguments) {

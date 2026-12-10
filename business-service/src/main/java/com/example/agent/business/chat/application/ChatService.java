@@ -1,5 +1,6 @@
 package com.example.agent.business.chat.application;
 
+import com.example.agent.agent.tool.model.ToolTraceRecord;
 import com.example.agent.business.chat.dto.ChatResponse;
 import com.example.agent.business.chat.application.model.ChatCommand;
 
@@ -41,4 +42,14 @@ public interface ChatService {
             Consumer<String> onDelta,
             Consumer<String> onStatus
     );
+
+    /** 流式执行并接收每次工具调用的结构化轨迹。 */
+    default void chatStream(
+            String executorCode,
+            ChatCommand command,
+            Consumer<String> onDelta,
+            Consumer<String> onStatus,
+            Consumer<ToolTraceRecord> onToolTrace) {
+        chatStream(executorCode, command, onDelta, onStatus);
+    }
 }

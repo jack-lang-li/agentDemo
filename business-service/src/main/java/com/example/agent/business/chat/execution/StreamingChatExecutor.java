@@ -1,5 +1,6 @@
 package com.example.agent.business.chat.execution;
 
+import com.example.agent.agent.tool.model.ToolTraceRecord;
 import com.example.agent.business.chat.application.model.ChatCommand;
 
 import java.util.function.Consumer;
@@ -28,4 +29,12 @@ public interface StreamingChatExecutor extends ChatExecutor {
             Consumer<String> onDelta,
             Consumer<String> onStatus
     );
+    /** 流式执行并接收每次工具调用的结构化轨迹。 */
+    default void executeStream(
+            ChatCommand command,
+            Consumer<String> onDelta,
+            Consumer<String> onStatus,
+            Consumer<ToolTraceRecord> onToolTrace) {
+        executeStream(command, onDelta, onStatus);
+    }
 }

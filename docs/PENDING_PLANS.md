@@ -1,6 +1,6 @@
 # 待实施需求与既有方案
 
-基线为 `dev_20261108` 的 `79d0b9e`（含 `10668ca` 落地 T1、`79d0b9e` 落地 T2，当前工作树已落地 T3）。任务状态以当前源码与实测结果为准，历史方案来源为 [迁移草稿](migration/chat_1.md) 和 [多模块改造说明](multi-module-refactor.md)，长期演进主线已确立为**多租户「智能电商履约与售后风控中台」**。现有接口、表结构和已交付能力见 [项目全貌](PROJECT_CONTEXT.md)。
+基线为 `dev_20261108` 的 `0ccc94a`（含 `10668ca` 落地 T1、`79d0b9e` 落地 T2、`0ccc94a` 落地 T3，当前工作树已落地阶段一多轮聊天会话/消息/工具轨迹持久化与 Flyway V7）。任务状态以当前源码与实测结果为准，历史方案来源为 [迁移草稿](migration/chat_1.md) 和 [多模块改造说明](multi-module-refactor.md)，长期演进主线已确立为**多租户「智能电商履约与售后风控中台」**。现有接口、表结构和已交付能力见 [项目全貌](PROJECT_CONTEXT.md)。
 
 下文业务 Java 路径相对于 `business-service/src/main/java/com/example/agent/business/`，业务资源相对于 `business-service/src/main/resources/`。
 
@@ -56,7 +56,7 @@
 
 ## T2 租户写入约束与新表规范
 
-**[工程代码与回归测试已完成，待随首个真实业务写表（聊天持久化）完成 MySQL 写入手测]** 依赖 T1 的可信作用域与 `TenantLineHandler`，已落地 SQL 写入守卫与 Flyway 新表规范自动化自检，全工程 `mvn clean verify` 367 项测试全部通过。
+**[已完成（含 V7 聊天写表真实 MySQL 写入验收）]** 依赖 T1 的可信作用域与 `TenantLineHandler`，已落地 SQL 写入守卫与 Flyway 新表规范自动化自检，并已随 V7 三张聊天业务写表在真实 MySQL 完成租户自动补齐实机验收。
 
 - **目标** 让新增记录的租户完全由服务端作用域决定，禁止普通更新篡改记录所属租户，并将新表租户结构约束固化到持续回归中。
 - **已落地实现与口径**
@@ -82,6 +82,15 @@
     - `SessionRevocationService`（`@ConditionalOnBean(FindByIndexNameSessionRepository.class)`，提供 `revokeByUser` 与 `revokeByRole`；后者先执行 `TenantContext.requireTenant` 再经 `LocalAccountMapper.findUserIdsByRole` 查询 `iam_user_role` 批量踢下线，复用 V3 `idx_iam_user_role_tenant_role` 索引，无新增 MySQL 迁移）。
 - **验证** 新增 `TenantUserIndexResolverTest`、`SessionSerializationTest`、`SessionMaxLifetimeFilterTest`、`SessionStorageExceptionFilterTest`、`SessionRevocationServiceTest`，并同步 `BusinessServiceWiringTest`、`DatabaseAuthenticationIntegrationTest`、`LocalAccountMapperConfigurationTest`（全工程 397 项全绿）。服务器真实 Redis 已验收 `agent:business:session:index:...:tenantId:userId` 落库与退出清除。运行中 SSE 的中途取消仍属后续独立需求。
 
+## 阶段一收官：多轮聊天会话、消息与工具轨迹持久化
+
+**[后端代码、回归测试与真实 MySQL 联调已完成，待前端 `codeAgentApp` 接入历史会话与工具轨迹 UI]** 落地项目首批真实业务写表（Flyway `V7`），同步完成 T2 写入守卫的真实 MySQL 写入验收，全工程 `mvn clean verify` 412 项测试全部通过。
+
+- **纯契约与通用 Agent 扩展（零 Spring、向后兼容）**：`llm-api` 新增 `ConversationMessage` 并扩展 `ModelInput.history`；`llm-provider-responses` 的 `ResponsesModelCodec` 将历史消息编码在 `systemPrompt` 与当前问题之间；`agent-core` 新增 `ToolTraceRecord`，扩展 `AgentRequest.history` 及 `ToolCallExecutor`/`AgentRunner`/`DefaultAgentRunner` 工具轨迹回调重载。
+- **表结构与持久化（Flyway V7）**：新增 `V7__create_chat_conversation_tables.sql` 创建 `biz_chat_conversation`、`biz_chat_message`、`biz_chat_tool_trace`（均含 `tenant_id NOT NULL`、租户前缀主键及带 `tenant_id` 复合外键，自动通过 `TenantTableConventionTest`）。`ChatConversationMapper` 与 `ChatMessageMapper` 全部写入不显式指定 `tenant_id`，查询均加 `owner_user_id` 本人归属过滤。
+- **服务、接口与安全边界**：`ChatConversationService` 提供新建、本人列表、本人详情（含按助手消息分组的工具轨迹）、轮次准备（校验/自动建会话 → 读最近 20 条 `COMPLETED` 历史 → 写 `USER` 消息）与完成/失败落库（`FAILED` 不污染下轮记忆但保留工具审计）。`ChatController` 在请求线程完成准备并通过响应头 `X-Conversation-Id` 返回，保留 SSE `status/delta/done:{}/error` 与 Dify 502 原契约。新增 `ChatConversationController`（`POST/GET /api/chat/conversations`、`GET /api/chat/conversations/{conversationId}/messages`，响应 `Cache-Control: no-store`），在 `BusinessSecurityConfiguration` 显式登记权限并在 `GlobalExceptionHandler` 将 `ConversationNotFoundException` 映射为 `404 CONVERSATION_NOT_FOUND`。
+- **实机验证**：真实 MySQL 已验收 V7 迁移、`alice`（`local-agent`）与 `bob`（`dify-workflow`）各自会话/消息与 `query_order`/`query_logistics` 工具轨迹自动补齐 `tenant_id` 落库。下一步在前端 `codeAgentApp` 接入历史会话栏、新建/切换会话及工具轨迹展示。
+
 ## T4 模型服务远程化
 
 **[部分完成，已完成契约、Responses 适配库及独立启动骨架，待完成远程 HTTP 服务、客户端和业务切换]** 当前两个应用独立可启动，业务模型调用仍走本地装配，`llm-service` 只有 Actuator。
@@ -96,7 +105,7 @@
 | 任务 | 需要确认 |
 | --- | --- |
 | T1 收尾 | 代码已按 `[A-Za-z0-9_-]{1,64}` 校验 `tenantId`，已完成基础登录及本人订单 MySQL 联调；后续可顺手在 `DEBUG` 日志中复核改写 SQL 及无运单 `LEFT JOIN` 场景后正式归档。 |
-| T2 收尾 | 首版写入约束口径已定稿并落地（放行单/多行 `INSERT ... VALUES`、单表 `UPDATE`/`DELETE`；拒绝显式 `tenant_id`、修改 `tenant_id`、upsert、`INSERT ... SELECT`/`SET`、多表写及 `REPLACE INTO`）。待首张业务写表（聊天持久化）落地时在真实 MySQL 补写 SQL 验收。 |
+| T2 收尾 | 首版写入约束口径已定稿、落地并已随 V7 聊天三张业务写表在真实 MySQL 完成写入自动补齐 `tenant_id` 实机验收。 |
 | T3 收尾 | 已定稿并落地（按用户/按角色撤销、12h 绝对最长时限 + 30m 空闲超时、保持 `JSESSIONID`、Redis 故障 503 且不回退本地内存）。后续账号/角色管理接口落地时直接调用 `SessionRevocationService`。 |
 | T4 | 确认跨服务 DTO 及流式传输和取消契约、服务身份凭证及内部路由。 |
 

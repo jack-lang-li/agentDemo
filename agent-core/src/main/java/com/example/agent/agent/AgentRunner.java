@@ -1,5 +1,7 @@
 package com.example.agent.agent;
 
+import com.example.agent.agent.tool.model.ToolTraceRecord;
+
 import java.util.function.Consumer;
 
 /**
@@ -19,4 +21,13 @@ public interface AgentRunner {
      * SSE 的 done/error 事件仍由 HTTP 入口管理。
      */
     void runStream(AgentRequest request, Consumer<String> onDelta, Consumer<String> onStatus);
+
+    /** 流式执行并接收每次工具调用的结构化轨迹。 */
+    default void runStream(
+            AgentRequest request,
+            Consumer<String> onDelta,
+            Consumer<String> onStatus,
+            Consumer<ToolTraceRecord> onToolTrace) {
+        runStream(request, onDelta, onStatus);
+    }
 }

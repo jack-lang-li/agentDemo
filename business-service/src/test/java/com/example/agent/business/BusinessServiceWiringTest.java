@@ -5,6 +5,8 @@ import com.example.agent.agent.DefaultAgentRunner;
 import com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor;
 import com.baomidou.mybatisplus.extension.plugins.handler.TenantLineHandler;
 import com.baomidou.mybatisplus.extension.plugins.inner.TenantLineInnerInterceptor;
+import com.example.agent.business.chat.adapter.persistence.mapper.ChatConversationMapper;
+import com.example.agent.business.chat.adapter.persistence.mapper.ChatMessageMapper;
 import com.example.agent.business.integration.dify.DifyWorkflowClient;
 import com.example.agent.business.order.adapter.persistence.mapper.OrderQueryMapper;
 import com.example.agent.business.logistics.adapter.persistence.mapper.LogisticsQueryMapper;
@@ -65,6 +67,12 @@ class BusinessServiceWiringTest {
 
     @MockitoBean
     private LogisticsQueryMapper logisticsMapper;
+
+    @MockitoBean
+    private ChatConversationMapper chatConversationMapper;
+
+    @MockitoBean
+    private ChatMessageMapper chatMessageMapper;
 
     @Autowired
     private ApplicationContext context;

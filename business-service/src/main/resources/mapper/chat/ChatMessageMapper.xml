@@ -1,0 +1,123 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+
+<mapper namespace="com.example.agent.business.chat.adapter.persistence.mapper.ChatMessageMapper">
+
+    <resultMap id="chatMessage"
+               type="com.example.agent.business.chat.adapter.persistence.model.ChatMessageRow">
+        <id property="messageId" column="message_id"/>
+        <result property="conversationId" column="conversation_id"/>
+        <result property="seqNo" column="seq_no"/>
+        <result property="role" column="role"/>
+        <result property="content" column="content"/>
+        <result property="status" column="status"/>
+        <result property="createdAt" column="created_at"/>
+    </resultMap>
+
+    <resultMap id="chatToolTrace"
+               type="com.example.agent.business.chat.adapter.persistence.model.ChatToolTraceRow">
+        <id property="traceId" column="trace_id"/>
+        <result property="conversationId" column="conversation_id"/>
+        <result property="assistantMessageId" column="assistant_message_id"/>
+        <result property="callId" column="call_id"/>
+        <result property="toolName" column="tool_name"/>
+        <result property="argumentsJson" column="arguments_json"/>
+        <result property="resultJson" column="result_json"/>
+        <result property="status" column="status"/>
+        <result property="durationMs" column="duration_ms"/>
+        <result property="createdAt" column="created_at"/>
+    </resultMap>
+
+    <select id="findMaxSeqNo"
+            resultType="int"
+            useCache="false">
+        SELECT COALESCE(MAX(m.seq_no), 0)
+        FROM biz_chat_message m
+        WHERE m.conversation_id = #{conversationId}
+    </select>
+
+    <insert id="insertMessage">
+        INSERT INTO biz_chat_message
+            (message_id, conversation_id, seq_no, role, content, status)
+        VALUES
+            (#{messageId}, #{conversationId}, #{seqNo}, #{role}, #{content}, #{status})
+    </insert>
+
+    <!-- 按倒序取最近 N 条已完成消息，由应用服务翻转为正序喂给模型。 -->
+    <select id="findRecentCompletedMessages"
+            resultMap="chatMessage"
+            useCache="false">
+        SELECT
+            m.message_id,
+            m.conversation_id,
+            m.seq_no,
+            m.role,
+            m.content,
+            m.status,
+            m.created_at
+        FROM biz_chat_message m
+        INNER JOIN biz_chat_conversation c
+        ON c.tenant_id = m.tenant_id
+        AND c.conversation_id = m.conversation_id
+        WHERE c.owner_user_id = #{ownerUserId}
+        AND m.conversation_id = #{conversationId}
+        AND m.status = 'COMPLETED'
+        ORDER BY m.seq_no DESC
+        LIMIT #{limit}
+    </select>
+
+    <select id="findOwnedMessages"
+            resultMap="chatMessage"
+            useCache="false">
+        SELECT
+            m.message_id,
+            m.conversation_id,
+            m.seq_no,
+            m.role,
+            m.content,
+            m.status,
+            m.created_at
+        FROM biz_chat_message m
+        INNER JOIN biz_chat_conversation c
+        ON c.tenant_id = m.tenant_id
+        AND c.conversation_id = m.conversation_id
+        WHERE c.owner_user_id = #{ownerUserId}
+        AND m.conversation_id = #{conversationId}
+        ORDER BY m.seq_no ASC
+    </select>
+
+    <insert id="insertToolTrace">
+        INSERT INTO biz_chat_tool_trace
+            (trace_id, conversation_id, assistant_message_id, call_id, tool_name,
+             arguments_json, result_json, status, duration_ms)
+        VALUES
+            (#{traceId}, #{conversationId}, #{assistantMessageId}, #{callId}, #{toolName},
+             #{argumentsJson}, #{resultJson}, #{status}, #{durationMs})
+    </insert>
+
+    <select id="findOwnedToolTraces"
+            resultMap="chatToolTrace"
+            useCache="false">
+        SELECT
+            t.trace_id,
+            t.conversation_id,
+            t.assistant_message_id,
+            t.call_id,
+            t.tool_name,
+            t.arguments_json,
+            t.result_json,
+            t.status,
+            t.duration_ms,
+            t.created_at
+        FROM biz_chat_tool_trace t
+        INNER JOIN biz_chat_conversation c
+        ON c.tenant_id = t.tenant_id
+        AND c.conversation_id = t.conversation_id
+        WHERE c.owner_user_id = #{ownerUserId}
+        AND t.conversation_id = #{conversationId}
+        ORDER BY t.created_at ASC, t.trace_id ASC
+    </select>
+
+</mapper>

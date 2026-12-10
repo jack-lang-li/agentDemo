@@ -85,7 +85,7 @@ class DefaultChatServiceTest {
             onDelta.accept("第一段");
             onDelta.accept("第二段");
             return null;
-        }).when(local).executeStream(eq(command), any(), any());
+        }).when(local).executeStream(eq(command), any(), any(), any());
         List<String> events = new ArrayList<>();
 
         service.chatStream(ChatExecutorCodes.LOCAL_AGENT, command,
@@ -102,7 +102,7 @@ class DefaultChatServiceTest {
             onDelta.accept("第一段");
             onDelta.accept("不应再执行到这里");
             return null;
-        }).when(local).executeStream(eq(command), any(), any());
+        }).when(local).executeStream(eq(command), any(), any(), any());
         UncheckedIOException writeFailure = new UncheckedIOException(new IOException("模拟连接断开"));
         List<String> received = new ArrayList<>();
 
@@ -122,6 +122,6 @@ class DefaultChatServiceTest {
                 .hasMessageContaining("不支持流式输出");
 
         verify(dify, never()).execute(any());
-        verify(local, never()).executeStream(any(), any(), any());
+        verify(local, never()).executeStream(any(), any(), any(), any());
     }
 }

@@ -1,10 +1,15 @@
 package com.example.agent.agent.tool;
 
+import com.example.agent.agent.tool.exception.InvalidToolArgumentsException;
+import com.example.agent.agent.tool.model.ToolTraceRecord;
+import com.example.agent.llm.api.model.ModelTool;
 import com.example.agent.llm.api.model.ToolCall;
 import com.example.agent.testsupport.RecordingTool;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -92,6 +97,53 @@ class ToolCallExecutorTest {
                 List.of(new ToolCall("call-1", tool.name(), "{}")), new ToolRegistry(List.of(tool))))
                 .isInstanceOf(IllegalStateException.class).hasMessage("工具结果序列化失败");
         assertThat(tool.executions()).hasValue(1);
+    }
+
+    @Test
+    void shouldEmitToolTraceRecordsForSuccessAndInvalidArguments() throws Exception {
+        RecordingTool okTool = new RecordingTool("lookup_order", new Stock("sku-1", 5));
+        AgentTool failingTool = new AgentTool() {
+            @Override
+            public String name() {
+                return "validate_arg";
+            }
+
+            @Override
+            public ModelTool definition() {
+                return new RecordingTool(name(), "unused").definition();
+            }
+
+            @Override
+            public Object execute(JsonNode arguments) {
+                throw new InvalidToolArgumentsException("orderId 不能为空");
+            }
+        };
+
+        List<ToolTraceRecord> traces = new ArrayList<>();
+        executor.execute(
+                List.of(
+                        new ToolCall("call-ok", okTool.name(), "{\"orderId\":\"10001\"}"),
+                        new ToolCall("call-bad", failingTool.name(), "{}")
+                ),
+                new ToolRegistry(List.of(okTool, failingTool)),
+                traces::add
+        );
+
+        assertThat(traces).hasSize(2);
+        ToolTraceRecord first = traces.get(0);
+        assertThat(first.callId()).isEqualTo("call-ok");
+        assertThat(first.toolName()).isEqualTo("lookup_order");
+        assertThat(first.argumentsJson()).isEqualTo("{\"orderId\":\"10001\"}");
+        assertThat(first.status()).isEqualTo("SUCCESS");
+        assertThat(first.durationMs()).isGreaterThanOrEqualTo(0L);
+        assertThat(mapper.readTree(first.resultJson()).path("data").path("sku").asText()).isEqualTo("sku-1");
+
+        ToolTraceRecord second = traces.get(1);
+        assertThat(second.callId()).isEqualTo("call-bad");
+        assertThat(second.toolName()).isEqualTo("validate_arg");
+        assertThat(second.status()).isEqualTo("ERROR");
+        assertThat(second.durationMs()).isGreaterThanOrEqualTo(0L);
+        assertArgumentError(second.resultJson(), "orderId 不能为空");
     }
 
     private void assertArgumentError(String output, String message) throws Exception {

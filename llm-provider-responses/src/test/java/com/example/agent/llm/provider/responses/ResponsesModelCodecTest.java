@@ -1,5 +1,6 @@
 package com.example.agent.llm.provider.responses;
 
+import com.example.agent.llm.api.model.ConversationMessage;
 import com.example.agent.llm.api.model.ModelInput;
 import com.example.agent.llm.api.model.ModelResult;
 import com.example.agent.llm.api.model.ToolResult;
@@ -13,6 +14,7 @@ import java.util.List;
 
 import static com.example.agent.testsupport.ModelFixtures.proposal;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** 保护多段正文提取与完整模型上下文回传，防止抽取公共能力时遗漏协议数据。 */
 class ResponsesModelCodecTest {
@@ -57,5 +59,31 @@ class ResponsesModelCodecTest {
         assertThat(encoded.getInput().get(3).path("type").asText()).isEqualTo("function_call_output");
         assertThat(encoded.getInput().get(3).path("call_id").asText()).isEqualTo("call-1");
         assertThat(encoded.getInput().get(3).path("output").asText()).isEqualTo("{\"ok\":true}");
+    }
+
+    @Test
+    void shouldEncodeConversationHistoryBetweenSystemPromptAndCurrentMessage() {
+        List<ConversationMessage> history = List.of(
+                ConversationMessage.user("帮我查订单 10001"),
+                ConversationMessage.assistant("订单 10001 已发货，运单号 SF001")
+        );
+        ModelInput input = ModelInput.text("你是电商客服", "那它的物流到哪了？")
+                .withHistory(history);
+
+        var encoded = codec.encode(input, "test-model", true);
+
+        assertThat(encoded.getInput()).hasSize(4);
+        assertThat(encoded.getInput().get(0).path("role").asText()).isEqualTo("system");
+        assertThat(encoded.getInput().get(1).path("role").asText()).isEqualTo("user");
+        assertThat(encoded.getInput().get(1).path("content").asText()).isEqualTo("帮我查订单 10001");
+        assertThat(encoded.getInput().get(2).path("role").asText()).isEqualTo("assistant");
+        assertThat(encoded.getInput().get(2).path("content").asText()).isEqualTo("订单 10001 已发货，运单号 SF001");
+        assertThat(encoded.getInput().get(3).path("role").asText()).isEqualTo("user");
+        assertThat(encoded.getInput().get(3).path("content").asText()).isEqualTo("那它的物流到哪了？");
+
+        assertThatThrownBy(() -> new ConversationMessage("system", "不允许"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> ConversationMessage.user(" "))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 }

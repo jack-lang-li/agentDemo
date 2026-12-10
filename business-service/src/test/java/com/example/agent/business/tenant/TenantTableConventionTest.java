@@ -57,7 +57,8 @@ class TenantTableConventionTest {
         // 确保脚本确实被正确扫描，避免正则失配导致假绿。
         assertThat(checkedTenantTables)
                 .contains("iam_user", "iam_local_account", "iam_role", "iam_user_role",
-                        "iam_role_permission", "biz_order", "biz_order_shipment");
+                        "iam_role_permission", "biz_order", "biz_order_shipment",
+                        "biz_chat_conversation", "biz_chat_message", "biz_chat_tool_trace");
         assertThat(checkedSharedTables).containsExactly("iam_permission");
     }
 

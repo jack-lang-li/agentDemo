@@ -1,5 +1,6 @@
 package com.example.agent.agent;
 
+import com.example.agent.agent.tool.model.ToolTraceRecord;
 import com.example.agent.llm.api.ModelClient;
 import com.example.agent.llm.api.model.ModelInput;
 import com.example.agent.llm.api.model.ModelResult;
@@ -31,26 +32,39 @@ public class DefaultAgentRunner implements AgentRunner {
 
     @Override
     public String run(AgentRequest request) {
-        return execute(request, false, text -> { }, status -> { });
+        return execute(request, false, text -> { }, status -> { }, trace -> { });
     }
 
     @Override
     public void runStream(AgentRequest request, Consumer<String> onDelta, Consumer<String> onStatus) {
+        runStream(request, onDelta, onStatus, trace -> { });
+    }
+
+    @Override
+    public void runStream(
+            AgentRequest request,
+            Consumer<String> onDelta,
+            Consumer<String> onStatus,
+            Consumer<ToolTraceRecord> onToolTrace) {
+
         Objects.requireNonNull(onDelta, "正文回调不能为空");
         Objects.requireNonNull(onStatus, "状态回调不能为空");
-        execute(request, true, onDelta, onStatus);
+        Objects.requireNonNull(onToolTrace, "工具轨迹回调不能为空");
+        execute(request, true, onDelta, onStatus, onToolTrace);
     }
 
     private String execute(
             AgentRequest request,
             boolean streaming,
             Consumer<String> onDelta,
-            Consumer<String> onStatus) {
+            Consumer<String> onStatus,
+            Consumer<ToolTraceRecord> onToolTrace) {
 
         Objects.requireNonNull(request, "Agent 执行参数不能为空");
         ToolRegistry tools = new ToolRegistry(request.tools());
         ModelInput input = ModelInput.text(request.systemPrompt(), request.message())
-                .withTools(tools.definitions());
+                .withTools(tools.definitions())
+                .withHistory(request.history());
 
         for (int round = 1; round <= request.maxModelRounds(); round++) {
             logger.info("Agent开始第{}轮模型请求", round);
@@ -58,11 +72,11 @@ public class DefaultAgentRunner implements AgentRunner {
             AtomicBoolean receivedText = new AtomicBoolean(false);
             ModelResult response = streaming
                     ? modelClient.generateStream(input, delta -> {
-                        if (!delta.isBlank()) {
-                            receivedText.set(true);
-                        }
-                        onDelta.accept(delta);
-                    })
+                if (!delta.isBlank()) {
+                    receivedText.set(true);
+                }
+                onDelta.accept(delta);
+            })
                     : modelClient.generate(input);
 
             if (!response.hasToolCalls()) {
@@ -80,7 +94,8 @@ public class DefaultAgentRunner implements AgentRunner {
             }
 
             onStatus.accept("正在执行工具");
-            List<ToolResult> results = toolCallExecutor.execute(response.toolCalls(), tools);
+            List<ToolResult> results =
+                    toolCallExecutor.execute(response.toolCalls(), tools, onToolTrace);
             input = input.appendTurn(response, results);
             onStatus.accept("工具执行完成，正在继续生成回答");
         }

@@ -19,7 +19,8 @@ public record ModelInput(
         String systemPrompt,
         String message,
         List<ModelTool> tools,
-        List<ModelTurn> turns) {
+        List<ModelTurn> turns,
+        List<ConversationMessage> history) {
 
     public ModelInput {
         if (message == null || message.isBlank()) {
@@ -27,6 +28,16 @@ public record ModelInput(
         }
         tools = List.copyOf(tools);
         turns = List.copyOf(turns);
+        history = history == null ? List.of() : List.copyOf(history);
+    }
+
+    /** 兼容既有 4 参构造，默认不带历史对话。 */
+    public ModelInput(
+            String systemPrompt,
+            String message,
+            List<ModelTool> tools,
+            List<ModelTurn> turns) {
+        this(systemPrompt, message, tools, turns, List.of());
     }
 
     /** 创建不携带任何业务工具的单次模型请求。 */
@@ -36,12 +47,17 @@ public record ModelInput(
 
     /** 创建带业务提示词的纯文本请求，提示词与用户问题使用不同的消息角色。 */
     public static ModelInput text(String systemPrompt, String message) {
-        return new ModelInput(systemPrompt, message, List.of(), List.of());
+        return new ModelInput(systemPrompt, message, List.of(), List.of(), List.of());
     }
 
     /** 返回绑定了本次工具说明的新输入，调用方应为每次任务提供独立的工具定义。 */
     public ModelInput withTools(List<ModelTool> definitions) {
-        return new ModelInput(systemPrompt, message, definitions, turns);
+        return new ModelInput(systemPrompt, message, definitions, turns, history);
+    }
+
+    /** 返回附加了跨轮历史消息的新输入，按时间顺序排在当前问题之前。 */
+    public ModelInput withHistory(List<ConversationMessage> conversationHistory) {
+        return new ModelInput(systemPrompt, message, tools, turns, conversationHistory);
     }
 
     /**
@@ -51,6 +67,6 @@ public record ModelInput(
     public ModelInput appendTurn(ModelResult response, List<ToolResult> results) {
         List<ModelTurn> continued = new ArrayList<>(turns);
         continued.add(new ModelTurn(response, results));
-        return new ModelInput(systemPrompt, message, tools, continued);
+        return new ModelInput(systemPrompt, message, tools, continued, history);
     }
 }

@@ -1,20 +1,16 @@
 package com.example.agent.llm.provider.responses;
 
+import com.example.agent.llm.api.model.*;
 import com.example.agent.llm.provider.responses.protocol.enums.ContentItemType;
 import com.example.agent.llm.provider.responses.protocol.enums.MessageRole;
 import com.example.agent.llm.provider.responses.protocol.enums.OutputItemType;
 import com.example.agent.llm.provider.responses.protocol.enums.ResponseStatus;
 import com.example.agent.llm.provider.responses.protocol.enums.ToolChoice;
 import com.example.agent.llm.provider.responses.protocol.ContentItem;
-import com.example.agent.llm.api.model.ModelInput;
 import com.example.agent.llm.provider.responses.protocol.ModelMessage;
 import com.example.agent.llm.provider.responses.protocol.ModelRequest;
 import com.example.agent.llm.provider.responses.protocol.ModelResponse;
-import com.example.agent.llm.api.model.ModelResult;
-import com.example.agent.llm.api.model.ModelTurn;
 import com.example.agent.llm.provider.responses.protocol.OutputItem;
-import com.example.agent.llm.api.model.ToolCall;
-import com.example.agent.llm.api.model.ToolResult;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -40,6 +36,10 @@ public class ResponsesModelCodec {
         if (input.systemPrompt() != null && !input.systemPrompt().isBlank()) {
             history.add(objectMapper.valueToTree(
                     new ModelMessage(MessageRole.SYSTEM.getValue(), input.systemPrompt())));
+        }
+        for (ConversationMessage item : input.history()) {
+            history.add(objectMapper.valueToTree(
+                    new ModelMessage(item.role(), item.content())));
         }
         history.add(objectMapper.valueToTree(new ModelMessage(MessageRole.USER.getValue(), input.message())));
 

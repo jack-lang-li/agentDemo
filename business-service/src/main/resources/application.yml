@@ -25,7 +25,10 @@ app:
     session:
       # 绝对最长登录时限，超过后即使一直有访问也强制重新登录。
       max-lifetime: 12h
-
+  chat:
+    history:
+      # 每次多轮对话默认附带最近多少条已完成历史消息（约 10 轮问答）。
+      max-messages: 20
 spring:
   application:
     name: business-service

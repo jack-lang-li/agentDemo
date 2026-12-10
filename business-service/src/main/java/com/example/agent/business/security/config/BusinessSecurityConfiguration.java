@@ -147,8 +147,25 @@ public class BusinessSecurityConfiguration {
                                         BusinessPermissions.CHAT_WORKFLOW_INVOKE
                                 )
 
-                        // 新接口必须显式登记。
-                        .anyRequest().denyAll()
+                                // 本人聊天会话管理与历史查询入口：持有任一聊天权限即可访问，归属与通道由服务端复核。
+                                .requestMatchers(
+                                        HttpMethod.POST,
+                                        "/api/chat/conversations"
+                                ).hasAnyAuthority(
+                                        BusinessPermissions.CHAT_AGENT_INVOKE,
+                                        BusinessPermissions.CHAT_WORKFLOW_INVOKE
+                                )
+                                .requestMatchers(
+                                        HttpMethod.GET,
+                                        "/api/chat/conversations",
+                                        "/api/chat/conversations/*/messages"
+                                ).hasAnyAuthority(
+                                        BusinessPermissions.CHAT_AGENT_INVOKE,
+                                        BusinessPermissions.CHAT_WORKFLOW_INVOKE
+                                )
+
+                                // 新接口必须显式登记。
+                                .anyRequest().denyAll()
                 )
 
                 .formLogin(form -> form

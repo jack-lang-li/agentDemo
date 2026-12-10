@@ -4,9 +4,15 @@ import com.example.agent.business.identity.adapter.persistence.DatabaseUserDetai
 import com.example.agent.business.identity.adapter.persistence.mapper.LocalAccountMapper;
 import com.example.agent.business.identity.adapter.persistence.model.LocalAccountRow;
 import com.example.agent.business.identity.security.AuthenticatedUser;
+import com.example.agent.business.chat.adapter.persistence.mapper.ChatConversationMapper;
+import com.example.agent.business.chat.adapter.persistence.mapper.ChatMessageMapper;
+import com.example.agent.business.chat.adapter.persistence.model.ChatConversationRow;
+import com.example.agent.business.chat.adapter.persistence.model.ChatMessageRow;
+import com.example.agent.business.chat.adapter.persistence.model.ChatToolTraceRow;
 import com.example.agent.business.chat.application.ChatService;
 import com.example.agent.business.chat.application.model.ChatCommand;
 import com.example.agent.business.chat.execution.ChatExecutorCodes;
+import com.example.agent.business.chat.web.ChatController;
 import com.example.agent.business.integration.dify.DifyWorkflowClient;
 import com.example.agent.business.logistics.tool.LogisticsTool;
 import com.example.agent.business.order.adapter.persistence.mapper.OrderQueryMapper;
@@ -16,6 +22,7 @@ import com.example.agent.business.security.session.SessionAttributes;
 import com.example.agent.business.tenant.async.TenantTaskDecorator;
 import com.example.agent.business.tenant.context.TenantContext;
 import com.example.agent.llm.api.ModelClient;
+import com.example.agent.llm.api.model.ConversationMessage;
 import com.example.agent.llm.api.model.ModelInput;
 import com.example.agent.llm.api.model.ModelResult;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -131,6 +138,8 @@ class DatabaseAuthenticationIntegrationTest {
     @MockitoBean private DifyWorkflowClient difyWorkflowClient;
     @MockitoBean private OrderQueryMapper orderMapper;
     @MockitoBean private LogisticsQueryMapper logisticsMapper;
+    @MockitoBean private ChatConversationMapper chatConversationMapper;
+    @MockitoBean private ChatMessageMapper chatMessageMapper;
     @MockitoSpyBean private OrderTool orderTool;
     @MockitoSpyBean private LogisticsTool logisticsTool;
     @MockitoSpyBean private ChatService chatService;
@@ -600,7 +609,7 @@ class DatabaseAuthenticationIntegrationTest {
         assertThat(finishStream(bobStream, true)).contains("完成:bob-logistics").doesNotContain("完成:alice-order");
 
         var commands = ArgumentCaptor.forClass(ChatCommand.class);
-        verify(chatService, times(2)).chatStream(eq(ChatExecutorCodes.LOCAL_AGENT), commands.capture(), any(), any());
+        verify(chatService, times(2)).chatStream(eq(ChatExecutorCodes.LOCAL_AGENT), commands.capture(), any(), any(), any());
         Map<String, ChatCommand> byMessage = commands.getAllValues().stream()
                 .collect(Collectors.toMap(ChatCommand::message, command -> command));
         assertThat(byMessage.get("alice-order").caller().callerId()).isEqualTo(ALICE_ID);
@@ -770,6 +779,189 @@ class DatabaseAuthenticationIntegrationTest {
                 .andExpect(request().asyncNotStarted());
 
         assertThat(alice.session().isInvalid()).isTrue();
+        verifyNoInteractions(modelClient, difyWorkflowClient);
+    }
+
+    @Test
+    void shouldForwardConversationHistoryAndPersistToolTraceAcrossTurns() throws Exception {
+        allowAllToolsForBothUsers();
+        ClientState alice = login("alice", PASSWORD);
+
+        ChatConversationRow existing = new ChatConversationRow();
+        existing.setConversationId("conv-alice-1");
+        existing.setOwnerUserId(ALICE_ID);
+        existing.setChannelCode(ChatExecutorCodes.LOCAL_AGENT);
+        existing.setTitle("订单咨询");
+        when(chatConversationMapper.findOwnedConversation(ALICE_ID, "conv-alice-1")).thenReturn(existing);
+
+        ChatMessageRow prevAssistant = new ChatMessageRow();
+        prevAssistant.setMessageId("m2");
+        prevAssistant.setConversationId("conv-alice-1");
+        prevAssistant.setSeqNo(2);
+        prevAssistant.setRole("ASSISTANT");
+        prevAssistant.setContent("订单 10001 的运单号是 SF_TEST_10001");
+        prevAssistant.setStatus("COMPLETED");
+
+        ChatMessageRow prevUser = new ChatMessageRow();
+        prevUser.setMessageId("m1");
+        prevUser.setConversationId("conv-alice-1");
+        prevUser.setSeqNo(1);
+        prevUser.setRole("USER");
+        prevUser.setContent("查订单 10001");
+        prevUser.setStatus("COMPLETED");
+
+        when(chatMessageMapper.findRecentCompletedMessages(ALICE_ID, "conv-alice-1", 20))
+                .thenReturn(List.of(prevAssistant, prevUser));
+        when(chatMessageMapper.findMaxSeqNo("conv-alice-1")).thenReturn(2, 3);
+
+        doAnswer(invocation -> {
+            ModelInput input = invocation.getArgument(0);
+            assertThat(input.history()).containsExactly(
+                    ConversationMessage.user("查订单 10001"),
+                    ConversationMessage.assistant("订单 10001 的运单号是 SF_TEST_10001")
+            );
+            if (input.turns().isEmpty()) {
+                return proposal("track-call", "query_logistics", "{\"trackingNo\":\"SF_TEST_10001\"}");
+            }
+            Consumer<String> delta = invocation.getArgument(1);
+            delta.accept("包裹已到南宁转运中心");
+            return answer("包裹已到南宁转运中心");
+        }).when(modelClient).generateStream(any(ModelInput.class), any());
+
+        MvcResult stream = performStream(post("/api/chat/chat")
+                .session(alice.session())
+                .header(alice.headerName(), alice.token())
+                .contentType(MediaType.APPLICATION_JSON)
+                .accept(MediaType.TEXT_EVENT_STREAM)
+                .content(mapper.writeValueAsString(Map.of(
+                        "conversationId", "conv-alice-1",
+                        "message", "那它的最新物流呢？"
+                ))));
+
+        assertThat(stream.getResponse().getHeader(ChatController.HEADER_CONVERSATION_ID))
+                .isEqualTo("conv-alice-1");
+        assertThat(finishStream(stream, true)).contains("包裹已到南宁转运中心");
+
+        ArgumentCaptor<ChatToolTraceRow> traceCaptor = ArgumentCaptor.forClass(ChatToolTraceRow.class);
+        verify(chatMessageMapper).insertToolTrace(traceCaptor.capture());
+        assertThat(traceCaptor.getValue().getConversationId()).isEqualTo("conv-alice-1");
+        assertThat(traceCaptor.getValue().getCallId()).isEqualTo("track-call");
+        assertThat(traceCaptor.getValue().getToolName()).isEqualTo("query_logistics");
+        assertThat(traceCaptor.getValue().getStatus()).isEqualTo("SUCCESS");
+    }
+
+    @Test
+    void shouldEnforceAuthCsrfAndChannelPermissionsOnConversationEndpoints() throws Exception {
+        mvc.perform(get("/api/chat/conversations"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"));
+        mvc.perform(post("/api/chat/conversations")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"channelCode\":\"local-agent\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("CSRF_INVALID"));
+
+        ClientState noPerm = login("no-permissions", PASSWORD);
+        mvc.perform(get("/api/chat/conversations").session(noPerm.session()))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+
+        // bob 仅有 chat:workflow:invoke，不能创建 local-agent 会话，但可以创建 dify-workflow 会话。
+        ClientState bob = login("bob", PASSWORD);
+        mvc.perform(post("/api/chat/conversations")
+                        .session(bob.session())
+                        .header(bob.headerName(), bob.token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"channelCode\":\"local-agent\",\"title\":\"越权通道\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+
+        mvc.perform(post("/api/chat/conversations")
+                        .session(bob.session())
+                        .header(bob.headerName(), bob.token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"channelCode\":\"unknown_channel\"}"))
+                .andExpect(status().isBadRequest());
+
+        mvc.perform(post("/api/chat/conversations")
+                        .session(bob.session())
+                        .header(bob.headerName(), bob.token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"channelCode\":\"dify-workflow\",\"title\":\"工作流咨询\"}"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.channelCode").value("dify-workflow"))
+                .andExpect(jsonPath("$.title").value("工作流咨询"));
+    }
+
+    @Test
+    void shouldReturnOwnedConversationListAndDetailWithToolTraces() throws Exception {
+        ClientState alice = login("alice", PASSWORD);
+
+        ChatConversationRow conv = new ChatConversationRow();
+        conv.setConversationId("conv-alice-1");
+        conv.setOwnerUserId(ALICE_ID);
+        conv.setChannelCode(ChatExecutorCodes.LOCAL_AGENT);
+        conv.setTitle("订单物流查询");
+        when(chatConversationMapper.listOwnedConversations(ALICE_ID, 20)).thenReturn(List.of(conv));
+        when(chatConversationMapper.findOwnedConversation(ALICE_ID, "conv-alice-1")).thenReturn(conv);
+
+        ChatMessageRow assistantMsg = new ChatMessageRow();
+        assistantMsg.setMessageId("m2");
+        assistantMsg.setConversationId("conv-alice-1");
+        assistantMsg.setSeqNo(2);
+        assistantMsg.setRole("ASSISTANT");
+        assistantMsg.setContent("订单已发货");
+        assistantMsg.setStatus("COMPLETED");
+        when(chatMessageMapper.findOwnedMessages(ALICE_ID, "conv-alice-1")).thenReturn(List.of(assistantMsg));
+
+        ChatToolTraceRow trace = new ChatToolTraceRow();
+        trace.setTraceId("t1");
+        trace.setConversationId("conv-alice-1");
+        trace.setAssistantMessageId("m2");
+        trace.setCallId("call-1");
+        trace.setToolName("query_order");
+        trace.setArgumentsJson("{\"orderId\":\"10001\"}");
+        trace.setResultJson("{\"status\":\"SUCCESS\"}");
+        trace.setStatus("SUCCESS");
+        trace.setDurationMs(12L);
+        when(chatMessageMapper.findOwnedToolTraces(ALICE_ID, "conv-alice-1")).thenReturn(List.of(trace));
+
+        mvc.perform(get("/api/chat/conversations").session(alice.session()))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$[0].conversationId").value("conv-alice-1"))
+                .andExpect(jsonPath("$[0].title").value("订单物流查询"));
+
+        mvc.perform(get("/api/chat/conversations/conv-alice-1/messages").session(alice.session()))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.conversation.conversationId").value("conv-alice-1"))
+                .andExpect(jsonPath("$.messages[0].content").value("订单已发货"))
+                .andExpect(jsonPath("$.messages[0].toolTraces[0].toolName").value("query_order"));
+    }
+
+    @Test
+    void shouldReturn404BeforeOpeningSseWhenAccessingUnownedConversation() throws Exception {
+        ClientState alice = login("alice", PASSWORD);
+        when(chatConversationMapper.findOwnedConversation(ALICE_ID, "bob-conv")).thenReturn(null);
+
+        mvc.perform(get("/api/chat/conversations/bob-conv/messages").session(alice.session()))
+                .andExpect(status().isNotFound())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.code").value("CONVERSATION_NOT_FOUND"));
+
+        mvc.perform(post("/api/chat/chat")
+                        .session(alice.session())
+                        .header(alice.headerName(), alice.token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .accept(MediaType.TEXT_EVENT_STREAM)
+                        .content("{\"conversationId\":\"bob-conv\",\"message\":\"偷看他人会话\"}"))
+                .andExpect(status().isNotFound())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.code").value("CONVERSATION_NOT_FOUND"))
+                .andExpect(request().asyncNotStarted());
+
         verifyNoInteractions(modelClient, difyWorkflowClient);
     }
 

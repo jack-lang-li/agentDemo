@@ -1,5 +1,6 @@
 package com.example.agent.business.chat.application;
 
+import com.example.agent.agent.tool.model.ToolTraceRecord;
 import com.example.agent.business.chat.dto.ChatResponse;
 import com.example.agent.business.chat.execution.ChatExecutorRegistry;
 import com.example.agent.business.chat.application.ChatService;
@@ -37,13 +38,24 @@ public class DefaultChatService implements ChatService {
             Consumer<String> onDelta,
             Consumer<String> onStatus) {
 
+        chatStream(executorCode, command, onDelta, onStatus, trace -> { });
+    }
+
+    @Override
+    public void chatStream(
+            String executorCode,
+            ChatCommand command,
+            Consumer<String> onDelta,
+            Consumer<String> onStatus,
+            Consumer<ToolTraceRecord> onToolTrace) {
+
         Objects.requireNonNull(command, "聊天执行参数不能为空");
         Objects.requireNonNull(onDelta, "正文回调不能为空");
         Objects.requireNonNull(onStatus, "状态回调不能为空");
+        Objects.requireNonNull(onToolTrace, "工具轨迹回调不能为空");
 
         // 查找与能力检查发生在执行前；不支持流式的策略不会被降级成阻塞调用。
-        // 正常返回、执行异常和回调异常的语义与具体执行器保持一致。
         executorRegistry.getStreamingRequired(executorCode)
-                .executeStream(command, onDelta, onStatus);
+                .executeStream(command, onDelta, onStatus, onToolTrace);
     }
 }

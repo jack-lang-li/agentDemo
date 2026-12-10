@@ -1,5 +1,6 @@
 package com.example.agent.business.web;
 
+import com.example.agent.business.chat.application.ConversationNotFoundException;
 import com.example.agent.business.integration.dify.DifyCallException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -44,5 +45,14 @@ public class GlobalExceptionHandler {
                 HttpStatus.BAD_GATEWAY,
                 "智能体服务暂时不可用，请稍后重试"
         );
+    }
+    @ExceptionHandler(ConversationNotFoundException.class)
+    public ProblemDetail handleConversationNotFound(ConversationNotFoundException exception) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+                HttpStatus.NOT_FOUND,
+                "会话不存在或无权访问"
+        );
+        problem.setProperty("code", "CONVERSATION_NOT_FOUND");
+        return problem;
     }
 }
