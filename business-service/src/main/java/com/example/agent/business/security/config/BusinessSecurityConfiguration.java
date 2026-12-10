@@ -24,7 +24,11 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.context.SecurityContextHolderFilter;
 import org.springframework.security.web.csrf.CsrfException;
-
+import com.example.agent.business.security.session.SessionAttributes;
+import com.example.agent.business.security.session.SessionMaxLifetimeFilter;
+import com.example.agent.business.security.session.SessionSecurityProperties;
+import jakarta.servlet.http.HttpSession;
+import java.time.Clock;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 
@@ -65,13 +69,22 @@ public class BusinessSecurityConfiguration {
     public SecurityFilterChain securityFilterChain(
             HttpSecurity http,
             DaoAuthenticationProvider provider,
-            LoginTenantResolver loginTenantResolver) throws Exception {
+            LoginTenantResolver loginTenantResolver,
+            SessionSecurityProperties sessionSecurityProperties) throws Exception {
 
         http
                 .authenticationProvider(provider)
                 .addFilterAfter(
-                        new TenantContextFilter(loginTenantResolver),
+                        new SessionMaxLifetimeFilter(
+                                sessionSecurityProperties,
+                                Clock.systemUTC(),
+                                objectMapper
+                        ),
                         SecurityContextHolderFilter.class
+                )
+                .addFilterAfter(
+                        new TenantContextFilter(loginTenantResolver),
+                        SessionMaxLifetimeFilter.class
                 )
 
                 // Cookie + Session 场景保留 CSRF。
@@ -145,11 +158,18 @@ public class BusinessSecurityConfiguration {
                         .usernameParameter("username")
                         .passwordParameter("password")
 
-                        .successHandler((request, response, authentication) ->
-                                response.setStatus(
-                                        HttpServletResponse.SC_NO_CONTENT
-                                )
-                        )
+                        .successHandler((request, response, authentication) -> {
+                            HttpSession session = request.getSession(false);
+                            if (session != null) {
+                                session.setAttribute(
+                                        SessionAttributes.AUTH_ESTABLISHED_AT,
+                                        System.currentTimeMillis()
+                                );
+                            }
+                            response.setStatus(
+                                    HttpServletResponse.SC_NO_CONTENT
+                            );
+                        })
 
                         .failureHandler((request, response, exception) -> {
                             // 数据库读取等认证服务异常，不能误报成用户密码错误。

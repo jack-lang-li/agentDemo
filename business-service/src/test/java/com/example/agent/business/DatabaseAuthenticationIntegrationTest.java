@@ -12,6 +12,7 @@ import com.example.agent.business.logistics.tool.LogisticsTool;
 import com.example.agent.business.order.adapter.persistence.mapper.OrderQueryMapper;
 import com.example.agent.business.logistics.adapter.persistence.mapper.LogisticsQueryMapper;
 import com.example.agent.business.order.tool.OrderTool;
+import com.example.agent.business.security.session.SessionAttributes;
 import com.example.agent.business.tenant.async.TenantTaskDecorator;
 import com.example.agent.business.tenant.context.TenantContext;
 import com.example.agent.llm.api.ModelClient;
@@ -752,6 +753,26 @@ class DatabaseAuthenticationIntegrationTest {
         verifyNoInteractions(logisticsMapper, difyWorkflowClient);
     }
 
+    @Test
+    void shouldRejectAuthenticatedRequestsWith401WhenSessionExceedsMaxLifetime() throws Exception {
+        ClientState alice = login("alice", PASSWORD);
+        long thirteenHoursAgo = System.currentTimeMillis() - TimeUnit.HOURS.toMillis(13);
+        alice.session().setAttribute(SessionAttributes.AUTH_ESTABLISHED_AT, thirteenHoursAgo);
+
+        mvc.perform(post("/api/chat/chat")
+                        .session(alice.session())
+                        .header(alice.headerName(), alice.token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"message\":\"你好\"}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"))
+                .andExpect(request().asyncNotStarted());
+
+        assertThat(alice.session().isInvalid()).isTrue();
+        verifyNoInteractions(modelClient, difyWorkflowClient);
+    }
+
     private void allowAllToolsForBothUsers() {
         alicePermissions = List.of("chat:agent:invoke", "order:query", "logistics:query");
         bobPermissions = alicePermissions;
@@ -848,6 +869,7 @@ class DatabaseAuthenticationIntegrationTest {
         assertThat(authentication.getCredentials()).isNull();
         assertThat(authentication.getPrincipal()).isInstanceOf(AuthenticatedUser.class);
         assertThat(((AuthenticatedUser) authentication.getPrincipal()).getPassword()).isNull();
+        assertThat(session.getAttribute(SessionAttributes.AUTH_ESTABLISHED_AT)).isInstanceOf(Long.class);
         return obtainCsrf(session);
     }
 

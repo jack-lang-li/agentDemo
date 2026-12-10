@@ -24,4 +24,10 @@ public interface LocalAccountMapper {
     List<String> findPermissionCodes(
             @Param("tenantId") String tenantId,
             @Param("userId") String userId);
+
+    /**
+     * 查询当前租户内关联指定角色的内部用户 ID 列表。
+     * 租户过滤由统一租户插件自动追加。
+     */
+    List<String> findUserIdsByRole(@Param("roleId") String roleId);
 }

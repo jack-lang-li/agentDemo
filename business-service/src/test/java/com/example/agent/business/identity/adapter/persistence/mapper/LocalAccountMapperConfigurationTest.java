@@ -1,7 +1,10 @@
 package com.example.agent.business.identity.adapter.persistence.mapper;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.extension.plugins.inner.TenantLineInnerInterceptor;
 import com.example.agent.business.identity.adapter.persistence.model.LocalAccountRow;
+import com.example.agent.business.tenant.config.TenantMybatisConfiguration;
+import com.example.agent.business.tenant.context.TenantScope;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.apache.ibatis.mapping.ParameterMapping;
 import org.apache.ibatis.mapping.ResultMapping;
@@ -13,6 +16,7 @@ import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 
 import java.util.Arrays;
+import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Collectors;
 
@@ -55,6 +59,34 @@ class LocalAccountMapperConfigurationTest {
                         "passwordHash", "password_hash",
                         "userEnabled", "user_enabled",
                         "accountEnabled", "account_enabled"));
+    }
+
+    @Test
+    void shouldBindRoleIdAndAutomaticallyInjectTenantFilterForRoleUserLookup() throws Exception {
+        var configuration = mapperConfiguration();
+        var statement = configuration.getMappedStatement(
+                LocalAccountMapper.class.getName() + ".findUserIdsByRole");
+        String untrustedRoleId = "' OR 1=1 --";
+        var boundSql = statement.getBoundSql(Map.of("roleId", untrustedRoleId));
+
+        assertThat(boundSql.getParameterMappings()).extracting(ParameterMapping::getProperty)
+                .containsExactly("roleId");
+        assertThat(boundSql.getSql()).doesNotContain(untrustedRoleId);
+        assertThat(statement.isUseCache()).isFalse();
+
+        TenantMybatisConfiguration tenantConfig = new TenantMybatisConfiguration();
+        TenantLineInnerInterceptor interceptor =
+                new TenantLineInnerInterceptor(tenantConfig.tenantLineHandler());
+        String rewritten;
+        try (TenantScope ignored = TenantScope.open("tenant-a")) {
+            rewritten = interceptor.parserSingle(boundSql.getSql(), null)
+                    .replaceAll("\\s+", " ")
+                    .toLowerCase(Locale.ROOT);
+        }
+        assertThat(rewritten)
+                .contains("from iam_user_role ur")
+                .contains("ur.role_id = ?")
+                .contains("ur.tenant_id = 'tenant-a'");
     }
 
     private static MybatisConfiguration mapperConfiguration() throws Exception {

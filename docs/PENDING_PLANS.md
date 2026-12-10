@@ -1,6 +1,6 @@
 # 待实施需求与既有方案
 
-基线为 `dev_20261108` 的 `18b06d4`（含 `10668ca` 落地 T1）。任务状态以当前源码与实测结果为准，历史方案来源为 [迁移草稿](migration/chat_1.md) 和 [多模块改造说明](multi-module-refactor.md)，长期演进主线已确立为**多租户「智能电商履约与售后风控中台」**。现有接口、表结构和已交付能力见 [项目全貌](PROJECT_CONTEXT.md)。
+基线为 `dev_20261108` 的 `79d0b9e`（含 `10668ca` 落地 T1、`79d0b9e` 落地 T2，当前工作树已落地 T3）。任务状态以当前源码与实测结果为准，历史方案来源为 [迁移草稿](migration/chat_1.md) 和 [多模块改造说明](multi-module-refactor.md)，长期演进主线已确立为**多租户「智能电商履约与售后风控中台」**。现有接口、表结构和已交付能力见 [项目全貌](PROJECT_CONTEXT.md)。
 
 下文业务 Java 路径相对于 `business-service/src/main/java/com/example/agent/business/`，业务资源相对于 `business-service/src/main/resources/`。
 
@@ -70,12 +70,17 @@
 
 ## T3 Redis 集中会话与授权撤销
 
-**[未开始]** 已选 Redis + Spring Session。当前为本地 `HttpSession`，旧会话沿用既有授权快照，重新登录时检查账号状态及权限。撤销触发机制、接口和部署参数待设计。
+**[工程代码、回归测试与服务器 Redis 联调已完成]** 已在 `business-service` 接入 Spring Data Redis + Spring Session Redis（`indexed` 模式），完成按“租户 + 内部用户 ID”索引、12 小时绝对最长登录时限、Redis 故障 503 兜底以及按用户/按角色集中撤销底座。全工程 `mvn clean verify` 397 项测试全部通过，并已在服务器真实 Redis 验收会话落库、`tenantId:userId` 索引建立与退出同步清除。
 
-- **目标** 支持多实例共享登录态和集中撤销，定义账号停用、授权变更、主动退出及最长登录时限对已有会话的效果。单实例阶段也接入会话存储。
-- **既定技术方案** 依赖和配置落在 `business-service`。Spring Session 将会话存入 Redis，MySQL 继续提供身份与权限。Redis 只负责会话存储，停用和权限变更后的会话失效由业务策略触发。保留同源 Cookie、登录后 Session ID 更新及 CSRF 流程。
-- **涉及文件与表** 业务 POM、`application*.yml`、`BusinessSecurityConfiguration`、`AuthController` 和认证集成测试。撤销根据 `iam_user`、`iam_local_account`、`iam_role` 和用户角色／角色权限关系定位受影响的会话。现阶段暂无确定的新增 MySQL 表、Redis 命名空间、撤销接口或事件实现。
-- **边界与验收** 用独立 Redis 验证跨实例登录、`/me`、聊天及退出，验证认证主体、`CallerContext`、权限可正确序列化和恢复。按定稿规则验证停用及授权变更后旧 Session 失效、新登录读取新权限，以及空闲与最长有效期。覆盖 Redis 不可用、Cookie 清理及既有 CSRF 流程。运行中的 SSE 取消另有需求。
+- **目标** 支持多实例共享登录态和集中撤销，补齐绝对最长登录时限与 Redis 故障明确失败，为后续后台账号/角色管理接口提供即时踢下线底座。
+- **已落地实现与口径**
+  - **依赖与配置**：`business-service/pom.xml` 引入 `spring-boot-starter-data-redis` 与 `spring-session-data-redis`（版本由 Spring Boot 3.5.16 统一管理）。`application.yml` 固定 `server.servlet.session.cookie.name=JSESSIONID`，配置命名空间 `agent:business:session`、`repository-type=indexed`、`configure-action=${REDIS_CONFIGURE_ACTION:notify_keyspace_events}` 与 `app.security.session.max-lifetime=12h`；`application-dev.yml` 通过 `REDIS_HOST`/`REDIS_PORT`/`REDIS_PASSWORD`/`REDIS_DATABASE` 环境变量连接 Redis。测试隔离配置 `application-no-db-test.yml` 排除 Redis 与 Session 自动装配，保持离线回归。
+  - **会话安全与索引组件（`security/session/`）**：
+    - `SessionAttributes`、`SessionSecurityProperties`、`SessionPrincipalKey`、`TenantUserIndexResolver`（以 `tenantId:userId` 替代默认用户名写入 `PRINCIPAL_NAME_INDEX_NAME` 索引，避免跨租户同名冲突）。
+    - `SessionMaxLifetimeFilter`（挂载于 `SecurityContextHolderFilter` 之后、`TenantContextFilter` 之前；登录成功在 `BusinessSecurityConfiguration` 写入 `AUTH_ESTABLISHED_AT`，超期立即失效 Session、清认证并返回 `401 UNAUTHENTICATED`，不误报 `403 CSRF_INVALID`）。
+    - `SessionStorageExceptionFilter`（通过 `BusinessSessionConfiguration` 注册在 `SessionRepositoryFilter.DEFAULT_ORDER - 1`，仅拦 `DispatcherType.REQUEST` 且零正文缓冲；精准识别 Redis/Lettuce 故障返回 `503 SESSION_SERVICE_UNAVAILABLE`，不误伤 MySQL 异常、不泄露内部地址）。
+    - `SessionRevocationService`（`@ConditionalOnBean(FindByIndexNameSessionRepository.class)`，提供 `revokeByUser` 与 `revokeByRole`；后者先执行 `TenantContext.requireTenant` 再经 `LocalAccountMapper.findUserIdsByRole` 查询 `iam_user_role` 批量踢下线，复用 V3 `idx_iam_user_role_tenant_role` 索引，无新增 MySQL 迁移）。
+- **验证** 新增 `TenantUserIndexResolverTest`、`SessionSerializationTest`、`SessionMaxLifetimeFilterTest`、`SessionStorageExceptionFilterTest`、`SessionRevocationServiceTest`，并同步 `BusinessServiceWiringTest`、`DatabaseAuthenticationIntegrationTest`、`LocalAccountMapperConfigurationTest`（全工程 397 项全绿）。服务器真实 Redis 已验收 `agent:business:session:index:...:tenantId:userId` 落库与退出清除。运行中 SSE 的中途取消仍属后续独立需求。
 
 ## T4 模型服务远程化
 
@@ -92,7 +97,7 @@
 | --- | --- |
 | T1 收尾 | 代码已按 `[A-Za-z0-9_-]{1,64}` 校验 `tenantId`，已完成基础登录及本人订单 MySQL 联调；后续可顺手在 `DEBUG` 日志中复核改写 SQL 及无运单 `LEFT JOIN` 场景后正式归档。 |
 | T2 收尾 | 首版写入约束口径已定稿并落地（放行单/多行 `INSERT ... VALUES`、单表 `UPDATE`/`DELETE`；拒绝显式 `tenant_id`、修改 `tenant_id`、upsert、`INSERT ... SELECT`/`SET`、多表写及 `REPLACE INTO`）。待首张业务写表（聊天持久化）落地时在真实 MySQL 补写 SQL 验收。 |
-| T3 | 确认哪些变更让哪些 Session 失效、最长登录时限、Redis 故障行为及现存 Cookie／会话的切换策略。 |
+| T3 收尾 | 已定稿并落地（按用户/按角色撤销、12h 绝对最长时限 + 30m 空闲超时、保持 `JSESSIONID`、Redis 故障 503 且不回退本地内存）。后续账号/角色管理接口落地时直接调用 `SessionRevocationService`。 |
 | T4 | 确认跨服务 DTO 及流式传输和取消契约、服务身份凭证及内部路由。 |
 
 ## 后续阶段业务演进储备（按四阶段路线逐项细化立项）

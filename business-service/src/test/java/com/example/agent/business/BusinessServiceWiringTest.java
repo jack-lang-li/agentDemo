@@ -8,6 +8,10 @@ import com.baomidou.mybatisplus.extension.plugins.inner.TenantLineInnerIntercept
 import com.example.agent.business.integration.dify.DifyWorkflowClient;
 import com.example.agent.business.order.adapter.persistence.mapper.OrderQueryMapper;
 import com.example.agent.business.logistics.adapter.persistence.mapper.LogisticsQueryMapper;
+import com.example.agent.business.security.session.SessionMaxLifetimeFilter;
+import com.example.agent.business.security.session.SessionSecurityProperties;
+import com.example.agent.business.security.session.SessionStorageExceptionFilter;
+import com.example.agent.business.security.session.TenantUserIndexResolver;
 import com.example.agent.business.tenant.async.TenantTaskDecorator;
 import com.example.agent.business.tenant.config.TenantWriteGuardInnerInterceptor;
 import com.example.agent.business.tenant.web.LoginTenantResolver;
@@ -21,8 +25,11 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.ApplicationContext;
 import org.springframework.http.HttpStatus;
+import org.springframework.session.IndexResolver;
+import org.springframework.session.web.http.SessionRepositoryFilter;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
@@ -89,6 +96,18 @@ class BusinessServiceWiringTest {
         assertThat(mybatisPlusInterceptor.getInterceptors().get(1))
                 .isInstanceOf(TenantLineInnerInterceptor.class);
         assertThat(context.getBeansOfType(TenantContextFilter.class)).isEmpty();
+        assertThat(context.getBeansOfType(SessionMaxLifetimeFilter.class)).isEmpty();
+        assertThat(context.getBeansOfType(SessionStorageExceptionFilter.class)).isEmpty();
+        assertThat(context.getBeansOfType(SessionSecurityProperties.class)).hasSize(1);
+        assertThat(context.getBean(SessionSecurityProperties.class).getMaxLifetime())
+                .isEqualTo(Duration.ofHours(12));
+        assertThat(context.getBeansOfType(IndexResolver.class)).hasSize(1);
+        assertThat(context.getBean(IndexResolver.class)).isInstanceOf(TenantUserIndexResolver.class);
+        FilterRegistrationBean<?> registration = context.getBean(
+                "sessionStorageExceptionFilter", FilterRegistrationBean.class
+        );
+        assertThat(registration.getFilter()).isInstanceOf(SessionStorageExceptionFilter.class);
+        assertThat(registration.getOrder()).isEqualTo(SessionRepositoryFilter.DEFAULT_ORDER - 1);
     }
 
     @Test

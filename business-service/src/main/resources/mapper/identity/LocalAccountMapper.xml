@@ -59,5 +59,14 @@
         AND ur.user_id = #{userId}
         ORDER BY p.permission_code
     </select>
+    <!-- 按角色查询受影响的内部用户 ID，租户条件由统一租户插件自动追加，命中 idx_iam_user_role_tenant_role 索引。 -->
+    <select id="findUserIdsByRole"
+            resultType="java.lang.String"
+            useCache="false">
+        SELECT DISTINCT ur.user_id
+        FROM iam_user_role ur
+        WHERE ur.role_id = #{roleId}
+        ORDER BY ur.user_id
+    </select>
 
 </mapper>

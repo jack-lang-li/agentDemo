@@ -9,6 +9,8 @@ server:
       tracking-modes: cookie
 
       cookie:
+        # Spring Session 默认 Cookie 名为 SESSION，显式固定为 JSESSIONID 保持前后端兼容。
+        name: JSESSIONID
         http-only: true
         same-site: lax
 
@@ -20,6 +22,9 @@ app:
   security:
     # 独立部署阶段由服务端确定当前客户或租户。
     tenant-id: ${APP_TENANT_ID}
+    session:
+      # 绝对最长登录时限，超过后即使一直有访问也强制重新登录。
+      max-lifetime: 12h
 
 spring:
   application:
@@ -28,7 +33,14 @@ spring:
     init:
       # 表结构统一由 Flyway 管理。
       mode: never
-
+  session:
+    redis:
+      # 与其他业务键隔离，便于在 Redis 中排查和清理会话。
+      namespace: agent:business:session
+      # 必须启用 indexed，Spring Session 才会装配 FindByIndexNameSessionRepository 支持按用户撤销。
+      repository-type: indexed
+      # 若云服务器禁用 Redis CONFIG 命令，可通过环境变量设为 none。
+      configure-action: ${REDIS_CONFIGURE_ACTION:notify_keyspace_events}
   flyway:
     enabled: true
 

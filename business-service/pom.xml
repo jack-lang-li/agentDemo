@@ -95,6 +95,18 @@
             <artifactId>flyway-mysql</artifactId>
             <scope>runtime</scope>
         </dependency>
+
+        <!-- 集中会话存储：Redis 客户端（Lettuce）。 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-redis</artifactId>
+        </dependency>
+
+        <!-- 集中会话存储与索引撤销：Spring Session Redis。 -->
+        <dependency>
+            <groupId>org.springframework.session</groupId>
+            <artifactId>spring-session-data-redis</artifactId>
+        </dependency>
     </dependencies>
     <!-- 只有启动服务生成可执行 Spring Boot JAR。 -->
     <build>
