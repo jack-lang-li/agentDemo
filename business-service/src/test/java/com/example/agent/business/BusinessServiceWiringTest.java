@@ -19,7 +19,7 @@ import com.example.agent.business.tenant.config.TenantWriteGuardInnerInterceptor
 import com.example.agent.business.tenant.web.LoginTenantResolver;
 import com.example.agent.business.tenant.web.TenantContextFilter;
 import com.example.agent.llm.api.ModelClient;
-import com.example.agent.llm.provider.responses.ResponsesModelClient;
+import com.example.agent.llm.client.RemoteModelClient;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -49,8 +49,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /** 保护真实装配，不使用 ModelClient Mock，避免业务集成测试掩盖缺失 Bean。 */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
-        "agent.model.api-key=test-key",
-        "agent.model.base-url=http://model.invalid",
+        "agent.llm.client.base-url=http://llm.invalid",
+        "agent.llm.client.internal-token=test-internal-token",
         "dify.api-key=test-dify-key",
         "dify.base-url=http://dify.invalid/v1",
         "logging.file.name=target/test-logs/business-service.log",
@@ -87,9 +87,15 @@ class BusinessServiceWiringTest {
     private int port;
 
     @Test
-    void shouldAssembleLocalModelAgentAndDifyWithoutScanningOtherServices() {
+    void shouldAssembleRemoteModelClientAgentAndDifyWithoutLocalProviderOrOtherServices() {
         assertThat(context.getBeansOfType(ModelClient.class)).hasSize(1);
-        assertThat(context.getBean(ModelClient.class)).isInstanceOf(ResponsesModelClient.class);
+        assertThat(context.getBean(ModelClient.class)).isInstanceOf(RemoteModelClient.class);
+        assertThat(java.util.Arrays.stream(context.getBeanDefinitionNames())
+                .map(context::getType)
+                .filter(type -> type != null)
+                .map(Class::getName))
+                .noneMatch(name -> name.startsWith("com.example.agent.llm.provider.")
+                        || name.startsWith("com.example.agent.llm.service."));
         assertThat(context.getBeansOfType(AgentRunner.class)).hasSize(1);
         assertThat(context.getBean(AgentRunner.class)).isInstanceOf(DefaultAgentRunner.class);
         assertThat(context.getBeansOfType(DifyWorkflowClient.class)).hasSize(1);

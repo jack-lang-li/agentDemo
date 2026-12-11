@@ -35,3 +35,9 @@ agent:
     base-url: https://api.deepseek.com
     api-key: ${OPENAI_API_KEY}
     model: deepseek-flash
+
+
+app:
+  internal-auth:
+    # 服务间内部鉴权令牌，由环境变量提供，禁止硬编码。
+    token: ${LLM_INTERNAL_TOKEN}

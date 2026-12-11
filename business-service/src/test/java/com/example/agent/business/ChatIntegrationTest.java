@@ -55,8 +55,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * 测试覆盖两个已经与前端联调的接口，特别保护 SSE 的结束事件和 Dify 的 JSON 契约。</p>
  */
 @SpringBootTest(classes = BusinessServiceApplication.class, properties = {
-        "agent.model.api-key=test-key",
-        "agent.model.base-url=http://model.invalid",
+        "agent.llm.client.base-url=http://llm.invalid",
+        "agent.llm.client.internal-token=test-internal-token",
         "dify.api-key=test-dify-key",
         "dify.base-url=http://dify.invalid/v1",
         "app.security.tenant-id=demo-tenant-1",

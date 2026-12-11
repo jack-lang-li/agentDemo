@@ -109,8 +109,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * MySQL 对 SQL、外键及事务隔离的实际执行仍由独立数据库验证负责。
  */
 @SpringBootTest(classes = BusinessServiceApplication.class, properties = {
-        "agent.model.api-key=test-key",
-        "agent.model.base-url=http://model.invalid",
+        "agent.llm.client.base-url=http://llm.invalid",
+        "agent.llm.client.internal-token=test-internal-token",
         "dify.api-key=test-dify-key",
         "dify.base-url=http://dify.invalid/v1",
         "app.security.tenant-id=db-tenant-1",

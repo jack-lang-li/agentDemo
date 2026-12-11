@@ -89,11 +89,13 @@ management:
       show-details: never
 
 agent:
-  model:
-    provider: deepseek
-    base-url: https://api.deepseek.com
-    api-key: ${OPENAI_API_KEY}
-    model: deepseek-flash
+  llm:
+    client:
+      # 模型服务内部地址与服务间令牌，由运行环境提供，业务服务不再持有模型 API Key。
+      base-url: ${LLM_SERVICE_BASE_URL:http://localhost:8081}
+      internal-token: ${LLM_INTERNAL_TOKEN}
+      connect-timeout-millis: 10000
+      read-timeout-millis: 120000
 
 dify:
   base-url: ${DIFY_BASE_URL:https://api.dify.ai/v1}

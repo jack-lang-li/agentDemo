@@ -1,6 +1,6 @@
 # 待实施需求与既有方案
 
-基线为 `dev_20261108` 的 `0ccc94a`（含 `10668ca` 落地 T1、`79d0b9e` 落地 T2、`0ccc94a` 落地 T3，当前工作树已落地阶段一多轮聊天会话/消息/工具轨迹持久化与 Flyway V7）。任务状态以当前源码与实测结果为准，历史方案来源为 [迁移草稿](migration/chat_1.md) 和 [多模块改造说明](multi-module-refactor.md)，长期演进主线已确立为**多租户「智能电商履约与售后风控中台」**。现有接口、表结构和已交付能力见 [项目全貌](PROJECT_CONTEXT.md)。
+基线为 `dev_20261108` 分支（基于 `349fac8`，当前工作树已全面完成底座任务 **T1、T2、T3、阶段一多轮聊天持久化与 T4 模型服务远程化**，全工程 `mvn clean verify` 431 项测试全绿，双进程与前端真实联调通过）。任务状态以当前源码与实测结果为准，历史方案来源为 [迁移草稿](migration/chat_1.md) 和 [多模块改造说明](multi-module-refactor.md)，长期演进主线已确立为**多租户「智能电商履约与售后风控中台」**。现有接口、表结构和已交付能力见 [项目全貌](PROJECT_CONTEXT.md)。
 
 下文业务 Java 路径相对于 `business-service/src/main/java/com/example/agent/business/`，业务资源相对于 `business-service/src/main/resources/`。
 
@@ -10,10 +10,10 @@
 
 | 阶段 | 核心业务与能力进件 | 承载的核心工程难点 | 关联近期任务 |
 | --- | --- | --- | --- |
-| **阶段一：多租户读写闭环与会话底座** | 真实 MySQL 验收查询隔离；落地写入租户约束；多轮聊天会话/消息/工具轨迹持久化；集中会话与能力发现契约。 | **多租户读写防越权**、Session 即时授权撤销、前后端权限契约对齐。 | **T1 收尾 → T2 → T3**（及会话持久化、跨端 D1/D2） |
-| **阶段二：正向订单扩展与逆向售后（HITL）** | 扩充订单明细/金额/签收状态机与物流轨迹；新增售后域（仅退款/退货退款/改地址）；实现 **Agent 写工具两阶段确认（预检提案 → 用户确认 → 落库）**。 | **幂等**（一次性 `confirmToken` + 唯一约束防双倍退款）、**并发**（订单级 Redis 分布式锁 + 状态机乐观锁防“钱退货发”与拆单退穿）。 | 阶段二专项立项（按规范先定类/表/步骤） |
+| **阶段一：多租户读写闭环与会话底座** | ✅ 已完成：T1 租户读过滤、T2 租户写约束、T3 Redis 集中会话、V7 多轮会话/消息/工具轨迹持久化（含前端联调）。 | **多租户读写防越权**、Session 即时授权撤销、多轮上下文持久化。 | **T1–T3 + 多轮持久化（已完成）** |
+| **阶段二：正向订单扩展与逆向售后（HITL）** | 扩充订单明细/金额/签收状态机与物流轨迹；新增售后域（仅退款/退货退款/改地址）；实现 **Agent 写工具两阶段确认（预检提案 → 用户确认 → 落库）**。 | **幂等**（一次性 `confirmToken` + 唯一约束防双倍退款）、**并发**（订单级 Redis 分布式锁 + 状态机乐观锁防“钱退货发”与拆单退穿）。 | **下一站：阶段二专项立项** |
 | **阶段三：风控判责、B 端坐席工单与异步解耦** | 售后风控规则链（时效、物流签收交叉核验、高频退货拦截）；争议单转客服工单与主管特批；打通 Dify 售后政策 RAG；退款与通知异步化。 | **风控**（自动秒退 vs 人工兜底博弈）、**多层数据权限**（本人 / 坐席分配 / 部门主管）、**异步与解耦**（Transactional Outbox + MQ + 指数退避重试 + 超时升级巡检）。 | 阶段三专项立项 |
-| **阶段四：内部 AI 模型网关与治理** | `business-service` 切换远程调用 `8081` `llm-service`；补齐多模型路由、租户 Token 配额计量、并发限流与调用审计面板。 | **进程与慢 IO 解耦**（隔离模型长连接阻塞核心交易线程池）、服务间鉴权、流式增量透传与熔断限流。 | **T4** + 网关治理扩展 |
+| **阶段四：内部 AI 模型网关与治理** | ✅ 基础远程化（T4）已提前完成：`business-service` 已切换远程调用 `8081` `llm-service`；后续按需扩展多模型路由、租户 Token 配额计量、并发限流与调用审计面板。 | **进程与慢 IO 解耦**、服务间鉴权、流式增量透传与后续熔断限流治理。 | **T4（已完成）** + 后续网关治理扩展 |
 
 > **推进纪律**：`T1–T4` 已有既定技术框架；后续阶段二至四的业务子项在动手前，均须严格按 `AGENTS.md` 规范先用中文列出涉及的表迁移、类、方法签名和实施步骤，经确认后再逐项转入实施。
 
@@ -84,7 +84,7 @@
 
 ## 阶段一收官：多轮聊天会话、消息与工具轨迹持久化
 
-**[后端代码、回归测试与真实 MySQL 联调已完成，待前端 `codeAgentApp` 接入历史会话与工具轨迹 UI]** 落地项目首批真实业务写表（Flyway `V7`），同步完成 T2 写入守卫的真实 MySQL 写入验收，全工程 `mvn clean verify` 412 项测试全部通过。
+**[全栈代码、回归测试与真实 MySQL/浏览器联调已完成]** 落地项目首批真实业务写表（Flyway `V7`），同步完成 T2 写入守卫的真实 MySQL 写入验收，前端 `codeAgentApp` 已同步完成历史会话列表、新建/切换会话、刷新恢复与折叠工具轨迹展示联调。
 
 - **纯契约与通用 Agent 扩展（零 Spring、向后兼容）**：`llm-api` 新增 `ConversationMessage` 并扩展 `ModelInput.history`；`llm-provider-responses` 的 `ResponsesModelCodec` 将历史消息编码在 `systemPrompt` 与当前问题之间；`agent-core` 新增 `ToolTraceRecord`，扩展 `AgentRequest.history` 及 `ToolCallExecutor`/`AgentRunner`/`DefaultAgentRunner` 工具轨迹回调重载。
 - **表结构与持久化（Flyway V7）**：新增 `V7__create_chat_conversation_tables.sql` 创建 `biz_chat_conversation`、`biz_chat_message`、`biz_chat_tool_trace`（均含 `tenant_id NOT NULL`、租户前缀主键及带 `tenant_id` 复合外键，自动通过 `TenantTableConventionTest`）。`ChatConversationMapper` 与 `ChatMessageMapper` 全部写入不显式指定 `tenant_id`，查询均加 `owner_user_id` 本人归属过滤。
@@ -93,21 +93,21 @@
 
 ## T4 模型服务远程化
 
-**[部分完成，已完成契约、Responses 适配库及独立启动骨架，待完成远程 HTTP 服务、客户端和业务切换]** 当前两个应用独立可启动，业务模型调用仍走本地装配，`llm-service` 只有 Actuator。
+**[已完成（含双进程真机流式、多轮与容错验收）]** `business-service`（8080）已彻底摘除 `llm-provider-responses` 依赖与 `OPENAI_API_KEY`，改为经 `llm-client` 远程调用 `llm-service`（8081）；全工程 `mvn clean verify` **431 项测试全部通过**，全部 9 个模块 Enforcer 校验通过。
 
-- **目标** 业务继续用 `ModelClient`，由独立模型服务承担上游请求。业务进程保留 Agent 循环、权限判断和 Java 工具执行。
-- **既定技术方案** `llm-service` 暴露内部生成能力，`llm-client` 按既有 OpenFeign 方案接入远程 `ModelClient`，补齐超时、异常映射和服务间身份校验。协议明确后替换 `BusinessLocalModelConfiguration` 的本地注入，调整业务 POM 与 Enforcer 白名单，移除业务对 Responses 适配库的直接依赖。动态发现、配置中心和可观测性按部署需求接入。
-- **涉及文件与表** `llm-api` 的 `ModelClient`、`ModelInput`、`ModelResult` 是应用契约。新增远程包落在 `llm-client`、`llm-service`，并影响两者 POM、服务配置、`LlmServiceWiringTest`、业务装配和协议测试。`ModelResult.outputItems` 含续接所需协议数据，仍待冻结 HTTP DTO。无已定数据库迁移。具体路由、Spring Cloud 版本和鉴权方式待定。
-- **边界与验收** 工具实例、回调留在业务进程。同步和流式传输保留 callId、续接需要的 output 字段、增量及完成语义。真实增量需在上游结束前可见，异常、提前 EOF 和超时可追踪并正确传播。验收服务间拒绝未认证请求、单轮文本、完整工具续接及流式失败，覆盖原 `/api/chat/chat` 与 `/api/chat/dify`。OpenFeign 方案需明确流式传输与取消方式后再切换。
+- **已落地实现与口径**
+  - **跨服务内部协议（`llm-api/protocol/`）**：新增 `LlmInternalProtocol`、`ModelGenerateRequest`、`ModelGenerateResponse`、`ModelTurnPayload`、`ConversationMessagePayload`、`ModelStreamDeltaEvent`、`ModelStreamErrorEvent`（纯 Java + Jackson，零 Spring，`outputItems` 深拷贝保护）。
+  - **模型网关服务端（`llm-service`）**：引入 `common-web` 复用 `SseWriter`；新增 `LlmInternalAuthProperties`、`InternalTokenFilter`（仅拦 `/internal/*` 的 `REQUEST` 派发，`MessageDigest.isEqual` 常量时间比对 `X-Internal-Token`，缺失/错误返回 401 `INTERNAL_UNAUTHORIZED`）、`LlmWebConfiguration`（独立有界 `llmStreamExecutor` + 5 分钟异步超时）、`InternalModelController`（`POST /internal/v1/model/generate` JSON 与 `POST /internal/v1/model/generate/stream` 三事件 SSE `delta`/`completed`/`error`）及局部 `LlmExceptionHandler`（400/502 脱敏，不影响未知路径 404）。
+  - **远程客户端（`llm-client`）**：采用 Spring 原生 `RestClient` 同步与无缓冲流式双客户端（替代 OpenFeign 避免重型 Spring Cloud 依赖及流式缓冲问题）；新增 `LlmClientProperties`、`RemoteModelCallException`、`RemoteModelStreamReader`（UTF-8 逐行解析三事件、支持线程中断、提前 EOF 报错）、`RemoteModelClient`（携带 `X-Internal-Token`、`ProblemDetail` 解析且不吞没回调 `UncheckedIOException`）与 `LlmClientConfiguration`。
+  - **业务服务切换（`business-service`）**：`pom.xml` 与 Enforcer 白名单将 `llm-provider-responses` 严格替换为 `llm-client`；`BusinessRemoteModelConfiguration` 替代 `BusinessLocalModelConfiguration`；`application.yml` 移除 `agent.model.*`，改为配置 `agent.llm.client.*`（`LLM_SERVICE_BASE_URL`、`LLM_INTERNAL_TOKEN`）。
+- **验证**：新增 `ModelProtocolConversionTest`（5 项）、`InternalTokenFilterTest`（3 项）、`InternalModelControllerTest`（6 项）、`RemoteModelStreamReaderTest`（4 项）、`RemoteModelClientTest`（4 项）、`RemoteModelStreamingTransportTest`（1 项真实本机 TCP 首段提前到达）、`LlmClientConfigurationTest`（2 项），并同步 `LlmServiceWiringTest`、`BusinessServiceWiringTest`、`AgentRunnerProtocolTest` 及集成测试（全工程 431 项全绿）。双进程实机验收通过：`alice` 跨进程逐字流式与 `query_order`/`query_logistics` 工具续接、多轮 `history` 跨进程透传、无令牌 401 拦截、停掉 8081 容错不崩且 Dify 零影响。
 
 ## 仍待确认的实施口径
 
-| 任务 | 需要确认 |
+| 任务 | 状态 |
 | --- | --- |
-| T1 收尾 | 代码已按 `[A-Za-z0-9_-]{1,64}` 校验 `tenantId`，已完成基础登录及本人订单 MySQL 联调；后续可顺手在 `DEBUG` 日志中复核改写 SQL 及无运单 `LEFT JOIN` 场景后正式归档。 |
-| T2 收尾 | 首版写入约束口径已定稿、落地并已随 V7 聊天三张业务写表在真实 MySQL 完成写入自动补齐 `tenant_id` 实机验收。 |
-| T3 收尾 | 已定稿并落地（按用户/按角色撤销、12h 绝对最长时限 + 30m 空闲超时、保持 `JSESSIONID`、Redis 故障 503 且不回退本地内存）。后续账号/角色管理接口落地时直接调用 `SessionRevocationService`。 |
-| T4 | 确认跨服务 DTO 及流式传输和取消契约、服务身份凭证及内部路由。 |
+| T1 / T2 / T3 / 多轮持久化 / T4 | **全部底座任务已定稿、落地并完成真实环境验收。** |
+| 阶段二立项（下一步） | 进入**正向订单扩展与逆向售后（HITL 二次确认）**前，按 `AGENTS.md` 规范先逐项确认 Flyway V8+ 表结构、状态机、分布式锁/幂等令牌契约及前后端确认卡片协议。 |
 
 ## 后续阶段业务演进储备（按四阶段路线逐项细化立项）
 

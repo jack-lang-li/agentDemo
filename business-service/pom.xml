@@ -25,7 +25,7 @@
         </dependency>
         <dependency>
             <groupId>com.example.agent</groupId>
-            <artifactId>llm-provider-responses</artifactId>
+            <artifactId>llm-client</artifactId>
         </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
@@ -140,7 +140,7 @@
                                         <include>com.example.agent:llm-api</include>
                                         <include>com.example.agent:agent-core</include>
                                         <include>com.example.agent:common-web</include>
-                                        <include>com.example.agent:llm-provider-responses</include>
+                                        <include>com.example.agent:llm-client</include>
                                         <include>com.example.agent:common-core</include>
                                     </includes>
                                     <message>该模块只能依赖明确允许的内部契约或组件。</message>

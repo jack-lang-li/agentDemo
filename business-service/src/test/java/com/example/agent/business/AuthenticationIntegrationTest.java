@@ -53,8 +53,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * 仅替换外部客户端，不 Mock 身份来源，也不使用 WithMockUser 绕过登录。
  */
 @SpringBootTest(classes = BusinessServiceApplication.class, properties = {
-        "agent.model.api-key=test-key",
-        "agent.model.base-url=http://model.invalid",
+        "agent.llm.client.base-url=http://llm.invalid",
+        "agent.llm.client.internal-token=test-internal-token",
         "dify.api-key=test-dify-key",
         "dify.base-url=http://dify.invalid/v1",
         "app.security.tenant-id=demo-tenant-1",
